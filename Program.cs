@@ -106,6 +106,51 @@ internal static class Program
             using var iconStream = typeof(Program).Assembly.GetManifestResourceStream("MultiConverter.Assets.app.ico");
             if (iconStream is null || iconStream.Length == 0) return 49;
 
+            // 9. Test Images -> single multi-page PDF -> multiple JPGs
+            string img1 = Path.Combine(tempDir, "page_a.png");
+            string img2 = Path.Combine(tempDir, "page_b.png");
+            string img3 = Path.Combine(tempDir, "page_c.png");
+            File.Copy(samplePng, img1, overwrite: true);
+            File.Copy(samplePng, img2, overwrite: true);
+            File.Copy(samplePng, img3, overwrite: true);
+
+            string mergedPdf = Path.Combine(tempDir, "merged_test.pdf");
+            var mergeRes = await PdfService.CreatePdfFromImagesAsync([img1, img2, img3], mergedPdf, null, CancellationToken.None);
+            if (!mergeRes.Success || mergeRes.OutputCount != 3 || !File.Exists(mergedPdf) || new FileInfo(mergedPdf).Length == 0)
+                return 50;
+
+            var pdfItem = MediaDetector.InspectFile(mergedPdf);
+            if (pdfItem is null || pdfItem.MediaType != MediaType.Pdf || pdfItem.TargetFormat != "JPG")
+                return 51;
+
+            string pdfOutDir = Path.Combine(tempDir, "pdf_out");
+            var pdfToJpgRes = await MediaConverter.ConvertAsync(pdfItem, pdfOutDir, CancellationToken.None);
+            if (!pdfToJpgRes.Success || pdfToJpgRes.OutputCount != 3)
+                return 52;
+            for (int p = 1; p <= 3; p++)
+            {
+                string expectedJpg = Path.Combine(pdfOutDir, $"merged_test_0{p}.jpg");
+                if (!File.Exists(expectedJpg) || new FileInfo(expectedJpg).Length == 0)
+                    return 53;
+            }
+
+            // 10. Test PDF -> JPG with #001 batch numbering tag
+            string pdfRenameDir = Path.Combine(tempDir, "pdf_rename_out");
+            var pdfRenameRes = await MediaConverter.ConvertAsync(
+                pdfItem,
+                pdfRenameDir,
+                CancellationToken.None,
+                new BatchRenameOptions("_test", "", "#001"),
+                0);
+            if (!pdfRenameRes.Success || pdfRenameRes.OutputCount != 3)
+                return 54;
+            for (int p = 0; p < 3; p++)
+            {
+                string expectedJpg = Path.Combine(pdfRenameDir, $"merged_00{p}.jpg");
+                if (!File.Exists(expectedJpg) || new FileInfo(expectedJpg).Length == 0)
+                    return 55;
+            }
+
             return 0;
         }
         finally

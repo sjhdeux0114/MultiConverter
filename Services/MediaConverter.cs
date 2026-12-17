@@ -45,6 +45,17 @@ public static class MediaConverter
             return new ConversionResult(false, null, "변환 포맷이 지정되지 않았습니다");
 
         string targetFmt = item.TargetFormat.Trim().ToUpperInvariant();
+        if (item.MediaType == MediaType.Pdf)
+        {
+            return await PdfService.ConvertPdfToImagesAsync(
+                item.FullPath,
+                customOutputDir,
+                targetFmt,
+                renameOptions,
+                batchIndex,
+                ct);
+        }
+
         string outPath = BuildUniqueOutputPath(item.FullPath, customOutputDir, targetFmt, renameOptions, batchIndex);
         string? ffmpeg = FindFfmpegPath();
 
@@ -101,6 +112,11 @@ public static class MediaConverter
         string stem = FileNameTransformer.TransformStem(originalStem, renameOptions, batchIndex);
         string ext = targetFmtUpper.ToLowerInvariant();
 
+        return BuildUniqueOutputPathForStem(dir, stem, ext);
+    }
+
+    internal static string BuildUniqueOutputPathForStem(string dir, string stem, string ext)
+    {
         string candidate = Path.Combine(dir, $"{stem}.{ext}");
         if (!File.Exists(candidate)) return candidate;
 
@@ -227,6 +243,13 @@ public static class MediaConverter
         // Payload
         bw.Write(pngBytes);
     }
+
+    internal static Task<ConversionResult> ConvertImageFileWithFfmpegAsync(
+        string ffmpegPath,
+        string srcPath,
+        string outPath,
+        string targetFmt,
+        CancellationToken ct) => ConvertImageFfmpegAsync(ffmpegPath, srcPath, outPath, targetFmt, ct);
 
     private static Task<ConversionResult> ConvertImageFfmpegAsync(
         string ffmpegPath,

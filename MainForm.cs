@@ -15,15 +15,22 @@ public sealed class MainForm : Form
     private const int ColTargetFormat = 4;
     private const int ColStatus = 5;
     private const int ColRemove = 6;
+    private const string RowDragFormat = "MultiConverter.RowReorder";
 
     private readonly List<FileItem> _items = [];
     private readonly bool _hasFfmpeg;
     private CancellationTokenSource? _cts;
     private bool _isConverting;
     private string? _lastOutputDir;
+    private int _dragRowIndex = -1;
+    private Point _dragStartPoint;
+    private int _dragInsertIndex = -1;
 
     // Top controls
     private readonly Button _btnAddFiles = new();
+    private readonly Button _btnMergePdf = new();
+    private readonly Button _btnMoveUp = new();
+    private readonly Button _btnMoveDown = new();
     private readonly Button _btnClearDone = new();
     private readonly Button _btnClearAll = new();
     private readonly ComboBox _comboBatchImage = new();
@@ -53,10 +60,10 @@ public sealed class MainForm : Form
     {
         _hasFfmpeg = !string.IsNullOrEmpty(MediaConverter.FindFfmpegPath());
 
-        Text = "MultiConverter - 이미지 · 사운드 일괄 변환기";
+        Text = "MultiConverter - 이미지 · 사운드 · PDF 일괄 변환기";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(1080, 680);
-        MinimumSize = new Size(860, 520);
+        Size = new Size(1120, 690);
+        MinimumSize = new Size(920, 520);
         BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         AllowDrop = true;
@@ -92,8 +99,8 @@ public sealed class MainForm : Form
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 10)
         };
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         var leftButtons = new FlowLayoutPanel
         {
@@ -103,10 +110,17 @@ public sealed class MainForm : Form
             Margin = Padding.Empty
         };
 
-        StylePrimaryButton(_btnAddFiles, "+ 파일 추가", 110);
-        StyleSecondaryButton(_btnClearDone, "완료 비우기", 96);
-        StyleSecondaryButton(_btnClearAll, "전체 비우기", 96);
-        leftButtons.Controls.AddRange([_btnAddFiles, _btnClearDone, _btnClearAll]);
+        StylePrimaryButton(_btnAddFiles, "+ 파일 추가", 104);
+        StyleAccentButton(_btnMergePdf, "이미지 → PDF 병합", 142);
+        StyleSecondaryButton(_btnMoveUp, "▲", 34);
+        _btnMoveUp.Margin = new Padding(0, 0, 4, 0);
+        StyleSecondaryButton(_btnMoveDown, "▼", 34);
+        StyleSecondaryButton(_btnClearDone, "완료 비우기", 92);
+        StyleSecondaryButton(_btnClearAll, "전체 비우기", 92);
+        _toolTip.SetToolTip(_btnMergePdf, "목록의 모든 이미지를 현재 순서대로 하나의 PDF 파일로 합칩니다.");
+        _toolTip.SetToolTip(_btnMoveUp, "선택한 항목을 위로 이동 (PDF 페이지 순서 조정)");
+        _toolTip.SetToolTip(_btnMoveDown, "선택한 항목을 아래로 이동 (PDF 페이지 순서 조정)");
+        leftButtons.Controls.AddRange([_btnAddFiles, _btnMergePdf, _btnMoveUp, _btnMoveDown, _btnClearDone, _btnClearAll]);
 
         var rightPresets = new FlowLayoutPanel
         {
@@ -171,9 +185,10 @@ public sealed class MainForm : Form
         _emptyOverlay.ForeColor = Color.FromArgb(100, 116, 139);
         _emptyOverlay.Font = new Font("Segoe UI", 10.5f, FontStyle.Regular);
         _emptyOverlay.Text =
-            "이미지 또는 사운드 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
-            "이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO, HEIC...)와\r\n" +
-            "사운드(MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WMA...)를 섞어서 추가할 수 있습니다.";
+            "이미지, 사운드, PDF 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
+            "• 이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO...) 포맷 변환 및 여러 장을 1개의 PDF로 병합\r\n" +
+            "• PDF → 여러 장의 JPG / PNG / WEBP 이미지로 페이지별 변환\r\n" +
+            "• 사운드(MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WMA...) 일괄 변환";
         _emptyOverlay.AllowDrop = true;
         gridHost.Controls.Add(_emptyOverlay);
         _emptyOverlay.BringToFront();
@@ -493,6 +508,20 @@ public sealed class MainForm : Form
         btn.Margin = new Padding(0, 0, 8, 0);
     }
 
+    private static void StyleAccentButton(Button btn, string text, int width, int height = 32)
+    {
+        btn.Text = text;
+        btn.Width = width;
+        btn.Height = height;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderSize = 0;
+        btn.BackColor = Color.FromArgb(124, 58, 237);
+        btn.ForeColor = Color.White;
+        btn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        btn.Cursor = Cursors.Hand;
+        btn.Margin = new Padding(0, 0, 8, 0);
+    }
+
     private static void StyleSecondaryButton(Button btn, string text, int width, int height = 32)
     {
         btn.Text = text;
@@ -510,6 +539,9 @@ public sealed class MainForm : Form
     private void WireEvents()
     {
         _btnAddFiles.Click += (_, _) => OnAddFiles();
+        _btnMergePdf.Click += async (_, _) => await OnMergeImagesToPdfAsync();
+        _btnMoveUp.Click += (_, _) => MoveSelectedRow(-1);
+        _btnMoveDown.Click += (_, _) => MoveSelectedRow(1);
         _btnClearDone.Click += (_, _) => OnClearDone();
         _btnClearAll.Click += (_, _) => OnClearAll();
         _txtRenameFind.TextChanged += (_, _) => RefreshOutputNamePreviews();
@@ -532,11 +564,17 @@ public sealed class MainForm : Form
                 ApplyBatchFormat(MediaType.Audio, fmt);
         };
 
-        // Drag & Drop on Form, Grid, and Empty Overlay
+        // Drag & Drop on Form, Grid, and Empty Overlay (files + row reordering)
         DragEnter += OnDragEnterHandler;
         DragDrop += OnDragDropHandler;
-        _grid.DragEnter += OnDragEnterHandler;
-        _grid.DragDrop += OnDragDropHandler;
+        _grid.DragEnter += OnGridDragEnter;
+        _grid.DragOver += OnGridDragOver;
+        _grid.DragLeave += (_, _) => ClearDragIndicator();
+        _grid.DragDrop += OnGridDragDrop;
+        _grid.MouseDown += OnGridMouseDown;
+        _grid.MouseMove += OnGridMouseMove;
+        _grid.MouseUp += (_, _) => _dragRowIndex = -1;
+        _grid.Paint += OnGridPaint;
         _emptyOverlay.DragEnter += OnDragEnterHandler;
         _emptyOverlay.DragDrop += OnDragDropHandler;
         _emptyOverlay.Click += (_, _) => OnAddFiles();
@@ -575,16 +613,195 @@ public sealed class MainForm : Form
             AddPaths(dropped);
     }
 
+    private void OnGridMouseDown(object? sender, MouseEventArgs e)
+    {
+        _dragRowIndex = -1;
+        if (_isConverting || e.Button != MouseButtons.Left || _items.Count < 2) return;
+
+        DataGridView.HitTestInfo hit = _grid.HitTest(e.X, e.Y);
+        if (hit.Type == DataGridViewHitTestType.Cell
+            && hit.RowIndex >= 0
+            && hit.ColumnIndex != ColTargetFormat
+            && hit.ColumnIndex != ColRemove)
+        {
+            _dragRowIndex = hit.RowIndex;
+            _dragStartPoint = e.Location;
+        }
+    }
+
+    private void OnGridMouseMove(object? sender, MouseEventArgs e)
+    {
+        if (_isConverting || _dragRowIndex < 0 || (e.Button & MouseButtons.Left) != MouseButtons.Left)
+            return;
+
+        Size dragSize = SystemInformation.DragSize;
+        if (Math.Abs(e.X - _dragStartPoint.X) < dragSize.Width / 2
+            && Math.Abs(e.Y - _dragStartPoint.Y) < dragSize.Height / 2)
+            return;
+
+        int rowIdx = _dragRowIndex;
+        _dragRowIndex = -1;
+
+        var data = new DataObject(RowDragFormat, rowIdx);
+        _grid.DoDragDrop(data, DragDropEffects.Move);
+        ClearDragIndicator();
+    }
+
+    private void OnGridDragEnter(object? sender, DragEventArgs e)
+    {
+        if (_isConverting)
+        {
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+
+        if (e.Data?.GetDataPresent(RowDragFormat) == true)
+            e.Effect = DragDropEffects.Move;
+        else if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+            e.Effect = DragDropEffects.Copy;
+        else
+            e.Effect = DragDropEffects.None;
+    }
+
+    private void OnGridDragOver(object? sender, DragEventArgs e)
+    {
+        if (_isConverting)
+        {
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+
+        if (e.Data?.GetDataPresent(RowDragFormat) == true)
+        {
+            e.Effect = DragDropEffects.Move;
+            Point pt = _grid.PointToClient(new Point(e.X, e.Y));
+
+            // Auto-scroll when dragging near top or bottom edge
+            if (pt.Y < _grid.ColumnHeadersHeight + 18 && _grid.FirstDisplayedScrollingRowIndex > 0)
+                _grid.FirstDisplayedScrollingRowIndex--;
+            else if (pt.Y > _grid.ClientSize.Height - 18 && _grid.FirstDisplayedScrollingRowIndex < _grid.Rows.Count - 1)
+                _grid.FirstDisplayedScrollingRowIndex++;
+
+            int nextInsert = ComputeDropInsertIndex(pt);
+            if (nextInsert != _dragInsertIndex)
+            {
+                _dragInsertIndex = nextInsert;
+                _grid.Invalidate();
+            }
+            return;
+        }
+
+        if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+            e.Effect = DragDropEffects.Copy;
+        else
+            e.Effect = DragDropEffects.None;
+    }
+
+    private void OnGridDragDrop(object? sender, DragEventArgs e)
+    {
+        if (_isConverting) return;
+
+        if (e.Data?.GetDataPresent(RowDragFormat) == true)
+        {
+            int fromIndex = (int)e.Data.GetData(RowDragFormat)!;
+            Point pt = _grid.PointToClient(new Point(e.X, e.Y));
+            int insertIndex = ComputeDropInsertIndex(pt);
+            ClearDragIndicator();
+
+            if (fromIndex < 0 || fromIndex >= _items.Count) return;
+
+            int toIndex = insertIndex > fromIndex ? insertIndex - 1 : insertIndex;
+            toIndex = Math.Clamp(toIndex, 0, _items.Count - 1);
+            if (toIndex != fromIndex)
+                ReorderRow(fromIndex, toIndex);
+            return;
+        }
+
+        OnDragDropHandler(sender, e);
+    }
+
+    private int ComputeDropInsertIndex(Point clientPoint)
+    {
+        if (_grid.Rows.Count == 0) return 0;
+
+        DataGridView.HitTestInfo hit = _grid.HitTest(clientPoint.X, clientPoint.Y);
+        if (hit.RowIndex >= 0)
+        {
+            Rectangle rowRect = _grid.GetRowDisplayRectangle(hit.RowIndex, false);
+            return clientPoint.Y < rowRect.Top + rowRect.Height / 2
+                ? hit.RowIndex
+                : hit.RowIndex + 1;
+        }
+
+        return clientPoint.Y < _grid.ColumnHeadersHeight ? 0 : _grid.Rows.Count;
+    }
+
+    private void ClearDragIndicator()
+    {
+        _dragRowIndex = -1;
+        if (_dragInsertIndex != -1)
+        {
+            _dragInsertIndex = -1;
+            _grid.Invalidate();
+        }
+    }
+
+    private void OnGridPaint(object? sender, PaintEventArgs e)
+    {
+        if (_dragInsertIndex < 0 || _grid.Rows.Count == 0) return;
+
+        int y;
+        if (_dragInsertIndex < _grid.Rows.Count)
+        {
+            Rectangle rect = _grid.GetRowDisplayRectangle(_dragInsertIndex, false);
+            if (rect.Height == 0) return;
+            y = rect.Top;
+        }
+        else
+        {
+            Rectangle rect = _grid.GetRowDisplayRectangle(_grid.Rows.Count - 1, false);
+            if (rect.Height == 0) return;
+            y = rect.Bottom - 2;
+        }
+
+        if (y < _grid.ColumnHeadersHeight) return;
+
+        var oldSmoothing = e.Graphics.SmoothingMode;
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using var pen = new Pen(Color.FromArgb(37, 99, 235), 3f);
+        using var brush = new SolidBrush(Color.FromArgb(37, 99, 235));
+        e.Graphics.DrawLine(pen, 6, y, _grid.ClientSize.Width - 6, y);
+        e.Graphics.FillEllipse(brush, 3, y - 4, 8, 8);
+        e.Graphics.SmoothingMode = oldSmoothing;
+    }
+
+    private void ReorderRow(int fromIndex, int toIndex)
+    {
+        FileItem item = _items[fromIndex];
+        _items.RemoveAt(fromIndex);
+        _items.Insert(toIndex, item);
+
+        DataGridViewRow row = _grid.Rows[fromIndex];
+        _grid.Rows.RemoveAt(fromIndex);
+        _grid.Rows.Insert(toIndex, row);
+
+        _grid.ClearSelection();
+        _grid.Rows[toIndex].Selected = true;
+        _grid.CurrentCell = _grid.Rows[toIndex].Cells[ColFileName];
+        RefreshOutputNamePreviews();
+    }
+
     private void OnAddFiles()
     {
         if (_isConverting) return;
         using var dlg = new OpenFileDialog
         {
-            Title = "변환할 이미지 또는 사운드 파일 선택 (다중 선택 가능)",
+            Title = "변환할 이미지, 사운드 또는 PDF 파일 선택 (다중 선택 가능)",
             Multiselect = true,
             Filter =
-                "지원 파일 (이미지 · 사운드)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
+                "지원 파일 (이미지 · 사운드 · PDF)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.pdf;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
                 "이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.psd|" +
+                "PDF 파일|*.pdf|" +
                 "사운드 파일|*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif;*.amr;*.ac3|" +
                 "모든 파일 (*.*)|*.*"
         };
@@ -638,7 +855,7 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "지원하지 않는 파일 형식입니다.\n이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO 등) 또는 사운드(MP3, WAV, FLAC, OGG, M4A, OPUS 등) 파일을 선택해 주세요.",
+                "지원하지 않는 파일 형식입니다.\n이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO 등), PDF, 또는 사운드(MP3, WAV, FLAC, OGG, M4A, OPUS 등) 파일을 선택해 주세요.",
                 "알림",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -651,11 +868,16 @@ public sealed class MainForm : Form
         DataGridViewRow row = _grid.Rows[rowIdx];
         row.Tag = item;
 
-        row.Cells[ColType].Value = item.MediaType == MediaType.Image ? "이미지" : "사운드";
+        row.Cells[ColType].Value = item.MediaType switch
+        {
+            MediaType.Image => "이미지",
+            MediaType.Audio => "사운드",
+            MediaType.Pdf => "PDF",
+            _ => "기타"
+        };
         row.Cells[ColFileName].Value = item.FileName;
         row.Cells[ColFileName].ToolTipText = item.FullPath;
-        row.Cells[ColOutputName].Value = FileNameTransformer.TransformFileName(
-            item.FileName, item.TargetFormat, GetCurrentRenameOptions(), rowIdx);
+        row.Cells[ColOutputName].Value = BuildPreviewFileName(item, GetCurrentRenameOptions(), rowIdx);
         row.Cells[ColOriginal].Value = $"{item.SourceExtension} · {MediaDetector.FormatFileSize(item.FileSizeBytes)}";
 
         var comboCell = (DataGridViewComboBoxCell)row.Cells[ColTargetFormat];
@@ -719,10 +941,13 @@ public sealed class MainForm : Form
         {
             e.PaintBackground(e.CellBounds, true);
 
-            bool isImg = item.MediaType == MediaType.Image;
-            Color bg = isImg ? Color.FromArgb(219, 234, 254) : Color.FromArgb(243, 232, 255);
-            Color fg = isImg ? Color.FromArgb(29, 78, 216) : Color.FromArgb(126, 34, 206);
-            string label = isImg ? "이미지" : "사운드";
+            (Color bg, Color fg, string label) = item.MediaType switch
+            {
+                MediaType.Image => (Color.FromArgb(219, 234, 254), Color.FromArgb(29, 78, 216), "이미지"),
+                MediaType.Audio => (Color.FromArgb(243, 232, 255), Color.FromArgb(126, 34, 206), "사운드"),
+                MediaType.Pdf => (Color.FromArgb(254, 226, 226), Color.FromArgb(185, 28, 28), "PDF"),
+                _ => (Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105), "기타")
+            };
 
             int pillW = 54;
             int pillH = 22;
@@ -811,6 +1036,25 @@ public sealed class MainForm : Form
         RefreshOutputNamePreviews();
     }
 
+    private static string BuildPreviewFileName(FileItem item, BatchRenameOptions opts, int rowIndex)
+    {
+        if (item.MediaType == MediaType.Pdf)
+        {
+            string ext = string.IsNullOrWhiteSpace(item.TargetFormat) ? "jpg" : item.TargetFormat.Trim().ToLowerInvariant();
+            string stem = Path.GetFileNameWithoutExtension(item.FileName);
+            if (FileNameTransformer.HasNumberTag(opts.AppendPattern))
+            {
+                string first = FileNameTransformer.TransformStem(stem, opts, 0);
+                return $"{first}.{ext} ... (페이지별)";
+            }
+
+            string baseStem = FileNameTransformer.TransformStem(stem, opts, rowIndex);
+            return $"{baseStem}_01.{ext} ... (페이지별)";
+        }
+
+        return FileNameTransformer.TransformFileName(item.FileName, item.TargetFormat, opts, rowIndex);
+    }
+
     private void RefreshOutputNamePreviews()
     {
         BatchRenameOptions opts = GetCurrentRenameOptions();
@@ -818,9 +1062,89 @@ public sealed class MainForm : Form
         {
             if (_grid.Rows[i].Tag is FileItem item)
             {
-                string preview = FileNameTransformer.TransformFileName(item.FileName, item.TargetFormat, opts, i);
+                string preview = BuildPreviewFileName(item, opts, i);
                 _grid.Rows[i].Cells[ColOutputName].Value = preview;
                 _grid.Rows[i].Cells[ColOutputName].ToolTipText = preview;
+            }
+        }
+    }
+
+    private void MoveSelectedRow(int delta)
+    {
+        if (_isConverting || _grid.CurrentRow is null) return;
+        int oldIdx = _grid.CurrentRow.Index;
+        int newIdx = oldIdx + delta;
+        if (newIdx < 0 || newIdx >= _items.Count) return;
+
+        ReorderRow(oldIdx, newIdx);
+    }
+
+    private async Task OnMergeImagesToPdfAsync()
+    {
+        if (_isConverting) return;
+
+        List<FileItem> imageItems = _items.Where(i => i.MediaType == MediaType.Image).ToList();
+        if (imageItems.Count == 0)
+        {
+            MessageBox.Show(this, "PDF로 병합할 이미지 파일이 목록에 없습니다.", "알림",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string initialDir = !_chkSameDir.Checked && !string.IsNullOrWhiteSpace(_txtOutDir.Text) && Directory.Exists(_txtOutDir.Text)
+            ? _txtOutDir.Text.Trim()
+            : (Path.GetDirectoryName(imageItems[0].FullPath) ?? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+
+        string firstStem = Path.GetFileNameWithoutExtension(imageItems[0].FileName);
+        string suggestedStem = FileNameTransformer.TransformStem(firstStem, GetCurrentRenameOptions(), 0);
+        if (string.IsNullOrWhiteSpace(suggestedStem))
+            suggestedStem = "merged";
+
+        using var dlg = new SaveFileDialog
+        {
+            Title = $"이미지 {imageItems.Count}장을 하나의 PDF로 저장",
+            Filter = "PDF 파일 (*.pdf)|*.pdf",
+            DefaultExt = "pdf",
+            InitialDirectory = initialDir,
+            FileName = $"{suggestedStem}.pdf",
+            OverwritePrompt = true
+        };
+
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        _cts = new CancellationTokenSource();
+        SetConvertingState(true);
+        _progressBar.Maximum = imageItems.Count;
+        _progressBar.Value = 0;
+
+        var progress = new Progress<(int Current, int Total, string FileName)>(p =>
+        {
+            _progressBar.Value = Math.Min(p.Current, _progressBar.Maximum);
+            _lblStatus.Text = $"PDF 병합 중... ({p.Current} / {p.Total}) · {p.FileName}";
+        });
+
+        List<string> paths = imageItems.Select(i => i.FullPath).ToList();
+        ConversionResult result = await PdfService.CreatePdfFromImagesAsync(paths, dlg.FileName, progress, _cts.Token);
+
+        bool cancelled = _cts.IsCancellationRequested;
+        _cts.Dispose();
+        _cts = null;
+        SetConvertingState(false);
+
+        if (result.Success && !string.IsNullOrEmpty(result.OutputPath))
+        {
+            _lastOutputDir = Path.GetDirectoryName(result.OutputPath);
+            _lblStatus.Text = $"PDF 병합 완료 · {result.OutputCount}장 → {Path.GetFileName(result.OutputPath)}";
+        }
+        else
+        {
+            _lblStatus.Text = cancelled
+                ? "PDF 병합 중단됨"
+                : $"PDF 병합 실패 · {result.ErrorMessage}";
+            if (!cancelled)
+            {
+                MessageBox.Show(this, $"PDF 병합 중 오류가 발생했습니다:\n{result.ErrorMessage}", "오류",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }
@@ -936,12 +1260,16 @@ public sealed class MainForm : Form
             {
                 success++;
                 item.Status = ConversionStatus.Done;
-                item.StatusMessage = $"완료 → {item.TargetFormat}";
+                item.StatusMessage = item.MediaType == MediaType.Pdf
+                    ? $"완료 → {item.TargetFormat} ({result.OutputCount}장)"
+                    : $"완료 → {item.TargetFormat}";
                 item.OutputPath = result.OutputPath;
                 if (!string.IsNullOrEmpty(result.OutputPath))
                 {
                     _lastOutputDir = Path.GetDirectoryName(result.OutputPath);
-                    row.Cells[ColOutputName].Value = Path.GetFileName(result.OutputPath);
+                    row.Cells[ColOutputName].Value = item.MediaType == MediaType.Pdf
+                        ? $"{Path.GetFileName(result.OutputPath)} 외 {Math.Max(0, result.OutputCount - 1)}장"
+                        : Path.GetFileName(result.OutputPath);
                 }
             }
             else
@@ -970,7 +1298,11 @@ public sealed class MainForm : Form
     private void SetConvertingState(bool converting)
     {
         _isConverting = converting;
+        int imgCount = _items.Count(i => i.MediaType == MediaType.Image);
         _btnAddFiles.Enabled = !converting;
+        _btnMergePdf.Enabled = !converting && imgCount > 0;
+        _btnMoveUp.Enabled = !converting && _items.Count > 1;
+        _btnMoveDown.Enabled = !converting && _items.Count > 1;
         _btnClearDone.Enabled = !converting && _items.Count > 0;
         _btnClearAll.Enabled = !converting && _items.Count > 0;
         _comboBatchImage.Enabled = !converting;
@@ -1002,15 +1334,19 @@ public sealed class MainForm : Form
 
         int imgCount = _items.Count(i => i.MediaType == MediaType.Image);
         int audCount = _items.Count(i => i.MediaType == MediaType.Audio);
+        int pdfCount = _items.Count(i => i.MediaType == MediaType.Pdf);
 
-        string engineInfo = _hasFfmpeg ? "엔진: 네이티브 GDI+ & FFmpeg" : "엔진: 네이티브 GDI+ (사운드/WEBP는 FFmpeg 필요)";
+        string engineInfo = _hasFfmpeg ? "엔진: 네이티브 GDI+ · Windows PDF · FFmpeg" : "엔진: 네이티브 GDI+ · Windows PDF (사운드/WEBP는 FFmpeg 필요)";
         _lblStatus.Text = _items.Count == 0
             ? $"변환할 파일을 추가하세요  ·  {engineInfo}"
-            : $"총 {_items.Count}개 (이미지 {imgCount}, 사운드 {audCount})  ·  {engineInfo}";
+            : $"총 {_items.Count}개 (이미지 {imgCount}, 사운드 {audCount}, PDF {pdfCount})  ·  {engineInfo}";
 
         if (!_isConverting)
         {
             _btnConvert.Enabled = _items.Count > 0;
+            _btnMergePdf.Enabled = imgCount > 0;
+            _btnMoveUp.Enabled = _items.Count > 1;
+            _btnMoveDown.Enabled = _items.Count > 1;
             _btnClearAll.Enabled = _items.Count > 0;
             _btnClearDone.Enabled = _items.Count > 0;
         }

@@ -4,7 +4,8 @@ public enum MediaType
 {
     Unknown = 0,
     Image,
-    Audio
+    Audio,
+    Pdf
 }
 
 public enum ConversionStatus
@@ -27,10 +28,16 @@ public static class FormatCatalog
         "MP3", "WAV", "FLAC", "OGG", "M4A", "AAC", "OPUS", "WMA"
     ];
 
+    public static readonly string[] PdfOutputFormats =
+    [
+        "JPG", "PNG", "WEBP"
+    ];
+
     public static string[] GetOutputFormats(MediaType type) => type switch
     {
         MediaType.Image => ImageOutputFormats,
         MediaType.Audio => AudioOutputFormats,
+        MediaType.Pdf => PdfOutputFormats,
         _ => []
     };
 }
@@ -49,4 +56,4 @@ public sealed class FileItem
     public string? OutputPath { get; set; }
 }
 
-public sealed record ConversionResult(bool Success, string? OutputPath, string? ErrorMessage);
+public sealed record ConversionResult(bool Success, string? OutputPath, string? ErrorMessage, int OutputCount = 1);

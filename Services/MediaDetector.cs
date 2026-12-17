@@ -32,6 +32,8 @@ public static class MediaDetector
         string ext = Path.GetExtension(filePath).TrimStart('.').ToUpperInvariant();
         if (!string.IsNullOrEmpty(ext))
         {
+            if (ext == "PDF")
+                return (MediaType.Pdf, "PDF");
             if (ImageExtensions.Contains(ext))
                 return (MediaType.Image, ext == "JPEG" ? "JPG" : ext);
             if (AudioExtensions.Contains(ext))
@@ -47,6 +49,7 @@ public static class MediaDetector
         {
             MediaType.Image => sourceExt is "JPG" or "JPEG" ? "PNG" : "JPG",
             MediaType.Audio => sourceExt == "MP3" ? "WAV" : "MP3",
+            MediaType.Pdf => "JPG",
             _ => string.Empty
         };
     }
@@ -88,6 +91,9 @@ public static class MediaDetector
             int read = fs.Read(buf);
             if (read < 4) return (MediaType.Unknown, string.Empty);
 
+            // PDF (%PDF-)
+            if (read >= 5 && buf[0] == '%' && buf[1] == 'P' && buf[2] == 'D' && buf[3] == 'F' && buf[4] == '-')
+                return (MediaType.Pdf, "PDF");
             // PNG
             if (read >= 8 && buf[0] == 0x89 && buf[1] == 0x50 && buf[2] == 0x4E && buf[3] == 0x47)
                 return (MediaType.Image, "PNG");

@@ -20,6 +20,9 @@ public static partial class FileNameTransformer
     [GeneratedRegex(@"#(\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex NumberTagRegex();
 
+    public static bool HasNumberTag(string? pattern) =>
+        !string.IsNullOrEmpty(pattern) && NumberTagRegex().IsMatch(pattern);
+
     public static string TransformStem(string originalStem, BatchRenameOptions? options, int batchIndex)
     {
         if (options is null || !options.HasAnyRule)
