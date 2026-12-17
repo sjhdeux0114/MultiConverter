@@ -58,7 +58,19 @@
 
 ---
 
+## 다운로드 및 설치
+
+- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.1.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
+
+---
+
 ## 빌드 및 실행
+
+### Windows 인스톨러 빌드 (Inno Setup 6 필요)
+```bat
+build_installer.bat
+```
+빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.1.0.exe`가 생성됩니다.
 
 ### 단일 실행 파일(Single-File EXE) 빌드
 ```bat
