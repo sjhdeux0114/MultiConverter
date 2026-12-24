@@ -29,6 +29,7 @@ public sealed class MainForm : Form
     // Top controls
     private readonly Button _btnAddFiles = new();
     private readonly Button _btnMergePdf = new();
+    private readonly Button _btnFileTime = new();
     private readonly Button _btnMoveUp = new();
     private readonly Button _btnMoveDown = new();
     private readonly Button _btnClearDone = new();
@@ -62,8 +63,8 @@ public sealed class MainForm : Form
 
         Text = "MultiConverter - 이미지 · 사운드 · PDF 일괄 변환기";
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(1120, 690);
-        MinimumSize = new Size(920, 520);
+        Size = new Size(1160, 690);
+        MinimumSize = new Size(1020, 520);
         BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         AllowDrop = true;
@@ -112,15 +113,17 @@ public sealed class MainForm : Form
 
         StylePrimaryButton(_btnAddFiles, "+ 파일 추가", 104);
         StyleAccentButton(_btnMergePdf, "이미지 → PDF 병합", 142);
+        StyleSecondaryButton(_btnFileTime, "날짜 / 속성 변경", 124);
         StyleSecondaryButton(_btnMoveUp, "▲", 34);
         _btnMoveUp.Margin = new Padding(0, 0, 4, 0);
         StyleSecondaryButton(_btnMoveDown, "▼", 34);
         StyleSecondaryButton(_btnClearDone, "완료 비우기", 92);
         StyleSecondaryButton(_btnClearAll, "전체 비우기", 92);
         _toolTip.SetToolTip(_btnMergePdf, "목록의 모든 이미지를 현재 순서대로 하나의 PDF 파일로 합칩니다.");
+        _toolTip.SetToolTip(_btnFileTime, "파일의 만든 날짜, 수정한 날짜, 액세스한 날짜 및 속성을 일괄 변경합니다.");
         _toolTip.SetToolTip(_btnMoveUp, "선택한 항목을 위로 이동 (PDF 페이지 순서 조정)");
         _toolTip.SetToolTip(_btnMoveDown, "선택한 항목을 아래로 이동 (PDF 페이지 순서 조정)");
-        leftButtons.Controls.AddRange([_btnAddFiles, _btnMergePdf, _btnMoveUp, _btnMoveDown, _btnClearDone, _btnClearAll]);
+        leftButtons.Controls.AddRange([_btnAddFiles, _btnMergePdf, _btnFileTime, _btnMoveUp, _btnMoveDown, _btnClearDone, _btnClearAll]);
 
         var rightPresets = new FlowLayoutPanel
         {
@@ -540,6 +543,7 @@ public sealed class MainForm : Form
     {
         _btnAddFiles.Click += (_, _) => OnAddFiles();
         _btnMergePdf.Click += async (_, _) => await OnMergeImagesToPdfAsync();
+        _btnFileTime.Click += (_, _) => OnOpenFileTimeDialog();
         _btnMoveUp.Click += (_, _) => MoveSelectedRow(-1);
         _btnMoveDown.Click += (_, _) => MoveSelectedRow(1);
         _btnClearDone.Click += (_, _) => OnClearDone();
@@ -1149,6 +1153,13 @@ public sealed class MainForm : Form
         }
     }
 
+    private void OnOpenFileTimeDialog()
+    {
+        if (_isConverting) return;
+        using var dlg = new FileTimeAttributesForm(_items.Select(i => i.FullPath));
+        dlg.ShowDialog(this);
+    }
+
     private void OnClearDone()
     {
         if (_isConverting) return;
@@ -1301,6 +1312,7 @@ public sealed class MainForm : Form
         int imgCount = _items.Count(i => i.MediaType == MediaType.Image);
         _btnAddFiles.Enabled = !converting;
         _btnMergePdf.Enabled = !converting && imgCount > 0;
+        _btnFileTime.Enabled = !converting;
         _btnMoveUp.Enabled = !converting && _items.Count > 1;
         _btnMoveDown.Enabled = !converting && _items.Count > 1;
         _btnClearDone.Enabled = !converting && _items.Count > 0;
