@@ -67,7 +67,9 @@ public sealed class FileTimeAttributesForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(760, 445);
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        MinimumSize = new Size(800, 0);
         BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         AllowDrop = true;
@@ -100,15 +102,17 @@ public sealed class FileTimeAttributesForm : Form
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
             RowCount = 4,
-            Padding = new Padding(14, 12, 14, 12),
+            Padding = new Padding(14, 12, 14, 14),
             BackColor = Color.FromArgb(248, 250, 252)
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Target files header
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // File Date / Time group
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // File Attributes group
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));  // Bottom buttons
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Bottom buttons
 
         // --- Row 0: Target file info bar ---
         var targetBar = new TableLayoutPanel
@@ -128,9 +132,9 @@ public sealed class FileTimeAttributesForm : Form
         _lblTargetInfo.ForeColor = Color.FromArgb(51, 65, 85);
         _lblTargetInfo.AutoEllipsis = true;
 
-        StyleSecondaryButton(_btnSelectFiles, "파일 추가...", 92, 26);
+        StyleSecondaryButton(_btnSelectFiles, "파일 추가...", 96, 30);
         _btnSelectFiles.Margin = new Padding(6, 0, 4, 0);
-        StyleSecondaryButton(_btnClearFiles, "목록 비우기", 86, 26);
+        StyleSecondaryButton(_btnClearFiles, "목록 비우기", 96, 30);
         _btnClearFiles.Margin = Padding.Empty;
 
         targetBar.Controls.Add(_lblTargetInfo, 0, 0);
@@ -267,19 +271,19 @@ public sealed class FileTimeAttributesForm : Form
         // --- Row 3: Bottom Buttons ---
         var btnPanel = new FlowLayoutPanel
         {
-            Dock = DockStyle.Bottom,
+            Dock = DockStyle.Fill,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
-            Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
             Margin = new Padding(0, 4, 0, 0)
         };
 
-        StylePrimaryButton(_btnApply, "실행", 86, 32);
-        StyleSecondaryButton(_btnSaveSettings, "설정 저장", 92, 32);
-        StyleSecondaryButton(_btnLoadSettings, "설정 불러오기", 108, 32);
-        StyleSecondaryButton(_btnFillFromFile, "파일에서 날짜 가져오기", 162, 32);
-        StyleSecondaryButton(_btnFillNow, "현재 시간 채우기", 122, 32);
-        StyleSecondaryButton(_btnCancel, "취소", 78, 32);
+        StylePrimaryButton(_btnApply, "실행", 86, 34);
+        StyleSecondaryButton(_btnSaveSettings, "설정 저장", 96, 34);
+        StyleSecondaryButton(_btnLoadSettings, "설정 불러오기", 116, 34);
+        StyleSecondaryButton(_btnFillFromFile, "파일에서 날짜 가져오기", 172, 34);
+        StyleSecondaryButton(_btnFillNow, "현재 시간 채우기", 130, 34);
+        StyleSecondaryButton(_btnCancel, "취소", 80, 34);
         _btnCancel.Margin = Padding.Empty;
 
         _toolTip.SetToolTip(_btnSaveSettings, "현재 날짜/시간 및 속성 형식을 JSON 파일로 저장합니다.");
@@ -418,8 +422,10 @@ public sealed class FileTimeAttributesForm : Form
     private static void StylePrimaryButton(Button btn, string text, int width, int height)
     {
         btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
+        btn.AutoSize = true;
+        btn.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btn.MinimumSize = new Size(width, height);
+        btn.Padding = new Padding(10, 0, 10, 0);
         btn.FlatStyle = FlatStyle.Flat;
         btn.FlatAppearance.BorderSize = 0;
         btn.BackColor = Color.FromArgb(37, 99, 235);
@@ -432,8 +438,10 @@ public sealed class FileTimeAttributesForm : Form
     private static void StyleSecondaryButton(Button btn, string text, int width, int height)
     {
         btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
+        btn.AutoSize = true;
+        btn.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        btn.MinimumSize = new Size(width, height);
+        btn.Padding = new Padding(10, 0, 10, 0);
         btn.FlatStyle = FlatStyle.Flat;
         btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
         btn.FlatAppearance.BorderSize = 1;
