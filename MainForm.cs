@@ -3,6 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Reflection;
 using MultiConverter.Models;
 using MultiConverter.Services;
+using MultiConverter.UI;
 
 namespace MultiConverter;
 
@@ -27,14 +28,14 @@ public sealed class MainForm : Form
     private int _dragInsertIndex = -1;
 
     // Top controls
-    private readonly Button _btnAddFiles = new();
-    private readonly Button _btnMergePdf = new();
-    private readonly Button _btnAudioEditor = new();
-    private readonly Button _btnFileTime = new();
-    private readonly Button _btnMoveUp = new();
-    private readonly Button _btnMoveDown = new();
-    private readonly Button _btnClearDone = new();
-    private readonly Button _btnClearAll = new();
+    private readonly Button _btnAddFiles = new ModernButton();
+    private readonly Button _btnMergePdf = new ModernButton();
+    private readonly Button _btnAudioEditor = new ModernButton();
+    private readonly Button _btnFileTime = new ModernButton();
+    private readonly Button _btnMoveUp = new ModernButton();
+    private readonly Button _btnMoveDown = new ModernButton();
+    private readonly Button _btnClearDone = new ModernButton();
+    private readonly Button _btnClearAll = new ModernButton();
     private readonly ComboBox _comboBatchImage = new();
     private readonly ComboBox _comboBatchAudio = new();
 
@@ -46,17 +47,17 @@ public sealed class MainForm : Form
     private readonly TextBox _txtRenameFind = new();
     private readonly TextBox _txtRenameReplace = new();
     private readonly TextBox _txtRenameAppend = new();
-    private readonly Button _btnResetRename = new();
+    private readonly Button _btnResetRename = new ModernButton();
     private readonly ToolTip _toolTip = new();
 
     // Bottom controls
     private readonly CheckBox _chkSameDir = new();
     private readonly TextBox _txtOutDir = new();
-    private readonly Button _btnBrowseOut = new();
-    private readonly Button _btnOpenOut = new();
+    private readonly Button _btnBrowseOut = new ModernButton();
+    private readonly Button _btnOpenOut = new ModernButton();
     private readonly Label _lblStatus = new();
     private readonly ProgressBar _progressBar = new();
-    private readonly Button _btnConvert = new();
+    private readonly Button _btnConvert = new ModernButton();
 
     public MainForm()
     {
@@ -66,7 +67,7 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1160, 690);
         MinimumSize = new Size(1020, 520);
-        BackColor = Color.FromArgb(248, 250, 252);
+        BackColor = ModernTheme.LightCanvas;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         AllowDrop = true;
         LoadAppIcon();
@@ -83,8 +84,8 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 5,
-            Padding = new Padding(14),
-            BackColor = Color.FromArgb(248, 250, 252)
+            Padding = new Padding(16),
+            BackColor = ModernTheme.LightCanvas
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Toolbar
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));  // Grid
@@ -502,43 +503,22 @@ public sealed class MainForm : Form
 
     private static void StylePrimaryButton(Button btn, string text, int width, int height = 32)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderSize = 0;
-        btn.BackColor = Color.FromArgb(37, 99, 235);
-        btn.ForeColor = Color.White;
-        btn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            Color.FromArgb(37, 99, 235), Color.FromArgb(29, 78, 216), Color.White, null, 7, bold: true);
         btn.Margin = new Padding(0, 0, 8, 0);
     }
 
     private static void StyleAccentButton(Button btn, string text, int width, int height = 32)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderSize = 0;
-        btn.BackColor = Color.FromArgb(124, 58, 237);
-        btn.ForeColor = Color.White;
-        btn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            Color.FromArgb(124, 58, 237), Color.FromArgb(109, 40, 217), Color.White, null, 7, bold: true);
         btn.Margin = new Padding(0, 0, 8, 0);
     }
 
     private static void StyleSecondaryButton(Button btn, string text, int width, int height = 32)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-        btn.FlatAppearance.BorderSize = 1;
-        btn.BackColor = Color.White;
-        btn.ForeColor = Color.FromArgb(30, 41, 59);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            Color.White, Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), ModernTheme.LightBorder, 7);
         btn.Margin = new Padding(0, 0, 8, 0);
     }
 

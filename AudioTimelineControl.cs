@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using MultiConverter.Models;
 using MultiConverter.Services;
+using MultiConverter.UI;
 
 namespace MultiConverter;
 
@@ -59,8 +60,10 @@ public sealed class AudioTimelineControl : Control
     private List<Bitmap> _videoThumbnails = [];
     private readonly ContextMenuStrip _videoContextMenu = new();
     private readonly ToolStripMenuItem _miTrimToClick = new("이 위치까지 앞부분 자르기");
+    private readonly ToolStripMenuItem _miTrimEndToClick = new("이 위치부터 뒷부분 삭제");
     private readonly ToolStripMenuItem _miTrimToPlayhead = new("플레이헤드 위치까지 앞부분 자르기");
-    private readonly ToolStripMenuItem _miResetVideoTrim = new("앞부분 자르기 복원 (0초부터)");
+    private readonly ToolStripMenuItem _miTrimEndToPlayhead = new("플레이헤드 위치부터 뒷부분 삭제");
+    private readonly ToolStripMenuItem _miResetVideoTrim = new("자르기 전체 복원 (원본 길이)");
     private readonly ToolStripMenuItem _miRemoveVideo = new("영상 제거");
 
     private readonly HScrollBar _hScroll = new();
@@ -91,7 +94,7 @@ public sealed class AudioTimelineControl : Control
             ControlStyles.ResizeRedraw,
             true);
 
-        BackColor = Color.White;
+        BackColor = ModernTheme.DarkCanvas;
         Font = new Font("Segoe UI", 9f, FontStyle.Regular);
         AllowDrop = true;
 
@@ -116,16 +119,26 @@ public sealed class AudioTimelineControl : Control
         Controls.Add(_hScroll);
         Controls.Add(_vScroll);
 
+        _videoContextMenu.BackColor = ModernTheme.DarkElevated;
+        _videoContextMenu.ForeColor = ModernTheme.DarkText;
+        _videoContextMenu.ShowImageMargin = false;
         _videoContextMenu.Items.AddRange([
             _miTrimToClick,
-            _miTrimToPlayhead,
-            _miResetVideoTrim,
+            _miTrimEndToClick,
             new ToolStripSeparator(),
+            _miTrimToPlayhead,
+            _miTrimEndToPlayhead,
+            new ToolStripSeparator(),
+            _miResetVideoTrim,
             _miRemoveVideo
         ]);
+        foreach (ToolStripItem item in _videoContextMenu.Items)
+            item.ForeColor = ModernTheme.DarkText;
         _miTrimToClick.Click += (_, _) => ApplyVideoTrim(_project.ReferenceVideoTrimStartSeconds + _videoContextMenuSec);
+        _miTrimEndToClick.Click += (_, _) => ApplyVideoTrimEnd(_project.ReferenceVideoTrimStartSeconds + _videoContextMenuSec);
         _miTrimToPlayhead.Click += (_, _) => ApplyVideoTrim(_project.ReferenceVideoTrimStartSeconds + _playheadSeconds);
-        _miResetVideoTrim.Click += (_, _) => ApplyVideoTrim(0);
+        _miTrimEndToPlayhead.Click += (_, _) => ApplyVideoTrimEnd(_project.ReferenceVideoTrimStartSeconds + _playheadSeconds);
+        _miResetVideoTrim.Click += (_, _) => ApplyVideoTrimReset();
         _miRemoveVideo.Click += (_, _) => VideoRemoveRequested?.Invoke();
     }
 
@@ -147,8 +160,34 @@ public sealed class AudioTimelineControl : Control
     {
         if (!_project.HasReferenceVideo) return;
         EditStarting?.Invoke();
-        double maxTrim = Math.Max(0.0, _project.ReferenceVideoDuration - 0.1);
+        double effectiveEnd = _project.ReferenceVideoEffectiveEnd;
+        double maxTrim = Math.Max(0.0, effectiveEnd - 0.1);
         _project.ReferenceVideoTrimStartSeconds = Math.Clamp(newTrimStart, 0.0, maxTrim);
+        UpdateScrollBars();
+        Invalidate();
+        VideoTrimChanged?.Invoke();
+    }
+
+    private void ApplyVideoTrimEnd(double newTrimEnd)
+    {
+        if (!_project.HasReferenceVideo) return;
+        EditStarting?.Invoke();
+        double minEnd = Math.Min(_project.ReferenceVideoDuration, _project.ReferenceVideoTrimStartSeconds + 0.1);
+        double clamped = Math.Clamp(newTrimEnd, minEnd, _project.ReferenceVideoDuration);
+        _project.ReferenceVideoTrimEndSeconds = clamped >= _project.ReferenceVideoDuration - 0.02 ? 0.0 : clamped;
+        if (_playheadSeconds > _project.ReferenceVideoVisibleDuration)
+            _playheadSeconds = _project.ReferenceVideoVisibleDuration;
+        UpdateScrollBars();
+        Invalidate();
+        VideoTrimChanged?.Invoke();
+    }
+
+    private void ApplyVideoTrimReset()
+    {
+        if (!_project.HasReferenceVideo) return;
+        EditStarting?.Invoke();
+        _project.ReferenceVideoTrimStartSeconds = 0.0;
+        _project.ReferenceVideoTrimEndSeconds = 0.0;
         UpdateScrollBars();
         Invalidate();
         VideoTrimChanged?.Invoke();
@@ -354,14 +393,14 @@ public sealed class AudioTimelineControl : Control
 
         Rectangle content = TimelineContentRect;
 
-        // Background
-        g.Clear(Color.FromArgb(248, 250, 252));
+        // Studio Dark Background
+        g.Clear(ModernTheme.DarkCanvas);
 
         // Ruler background
-        using (var rulerBrush = new SolidBrush(Color.FromArgb(241, 245, 249)))
+        using (var rulerBrush = new SolidBrush(ModernTheme.DarkSurface))
             g.FillRectangle(rulerBrush, 0, 0, Width, RulerHeight);
 
-        using (var borderPen = new Pen(Color.FromArgb(203, 213, 225)))
+        using (var borderPen = new Pen(ModernTheme.DarkBorder))
         {
             g.DrawLine(borderPen, 0, RulerHeight - 1, Width, RulerHeight - 1);
             g.DrawLine(borderPen, HeaderWidth - 1, 0, HeaderWidth - 1, Height);
@@ -373,7 +412,7 @@ public sealed class AudioTimelineControl : Control
             "트랙 목록",
             _fontBold,
             new Rectangle(12, 0, HeaderWidth - 16, RulerHeight),
-            Color.FromArgb(71, 85, 105),
+            ModernTheme.DarkTextSub,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
         // Draw time ruler ticks
@@ -387,16 +426,16 @@ public sealed class AudioTimelineControl : Control
         {
             TextRenderer.DrawText(
                 g,
-                "여기에 음악 파일을 드래그 앤 드롭하거나\r\n상단의 [+ 트랙 추가] 버튼을 클릭해 시작하세요",
+                "여기에 음악 / 동영상 파일을 드래그 앤 드롭하거나\r\n상단의 [+ 트랙 추가] 버튼을 클릭해 시작하세요",
                 _fontHint,
                 content,
-                Color.FromArgb(100, 116, 139),
+                ModernTheme.DarkTextMuted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
             int phXEmpty = TimeToX(_playheadSeconds);
             if (_project.HasReferenceVideo && phXEmpty >= HeaderWidth && phXEmpty <= content.Right)
             {
-                using var phPen = new Pen(Color.FromArgb(220, 38, 38), 2f);
+                using var phPen = new Pen(ModernTheme.AccentRose, 2f);
                 g.DrawLine(phPen, phXEmpty, RulerHeight, phXEmpty, Height - (_hScroll.Visible ? _hScroll.Height : 0));
             }
             return;
@@ -419,11 +458,13 @@ public sealed class AudioTimelineControl : Control
             bool isAudible = !track.IsMissingFile && (anySolo ? track.IsSolo : !track.IsMuted);
 
             // Lane background
-            Color laneBg = isSelected ? Color.FromArgb(239, 246, 255) : (i % 2 == 0 ? Color.White : Color.FromArgb(250, 251, 253));
+            Color laneBg = isSelected
+                ? Color.FromArgb(26, 35, 54)
+                : (i % 2 == 0 ? Color.FromArgb(18, 21, 30) : Color.FromArgb(21, 25, 35));
             using (var lb = new SolidBrush(laneBg))
                 g.FillRectangle(lb, HeaderWidth, y, content.Width, LaneHeight);
 
-            using (var gridPen = new Pen(Color.FromArgb(226, 232, 240)))
+            using (var gridPen = new Pen(Color.FromArgb(35, 41, 56)))
                 g.DrawLine(gridPen, 0, y + LaneHeight - 1, lanesArea.Right, y + LaneHeight - 1);
 
             // Header
@@ -440,7 +481,7 @@ public sealed class AudioTimelineControl : Control
         int phX = TimeToX(_playheadSeconds);
         if (phX >= HeaderWidth && phX <= content.Right)
         {
-            using var phPen = new Pen(Color.FromArgb(220, 38, 38), 2f);
+            using var phPen = new Pen(ModernTheme.AccentRose, 2f);
             g.DrawLine(phPen, phX, RulerHeight, phX, lanesArea.Bottom);
         }
 
@@ -457,7 +498,7 @@ public sealed class AudioTimelineControl : Control
                 new(phX, 24),
                 new(phX - 6, 15)
             ];
-            using var triBrush = new SolidBrush(Color.FromArgb(220, 38, 38));
+            using var triBrush = new SolidBrush(ModernTheme.AccentRose);
             g.FillPolygon(triBrush, tri);
         }
     }
@@ -476,8 +517,8 @@ public sealed class AudioTimelineControl : Control
         double startSec = Math.Max(0, Math.Floor(XToTime(HeaderWidth) / stepSec) * stepSec);
         double endSec = XToTime(content.Right) + stepSec;
 
-        using var tickPen = new Pen(Color.FromArgb(148, 163, 184));
-        using var subTickPen = new Pen(Color.FromArgb(203, 213, 225));
+        using var tickPen = new Pen(Color.FromArgb(80, 92, 118));
+        using var subTickPen = new Pen(Color.FromArgb(46, 53, 72));
 
         Region oldClip = g.Clip;
         g.SetClip(new Rectangle(HeaderWidth, 0, content.Width, RulerHeight));
@@ -488,7 +529,7 @@ public sealed class AudioTimelineControl : Control
             g.DrawLine(tickPen, x, RulerHeight - 10, x, RulerHeight - 1);
 
             string label = stepSec < 1.0 ? AudioEditorService.FormatTime(t) : TimeSpan.FromSeconds(t).ToString(@"mm\:ss");
-            TextRenderer.DrawText(g, label, _fontSmall, new Point(x + 3, 4), Color.FromArgb(71, 85, 105));
+            TextRenderer.DrawText(g, label, _fontSmall, new Point(x + 3, 4), ModernTheme.DarkTextSub);
 
             int subX = TimeToX(t + stepSec / 2.0);
             g.DrawLine(subTickPen, subX, RulerHeight - 5, subX, RulerHeight - 1);
@@ -502,13 +543,13 @@ public sealed class AudioTimelineControl : Control
         int y = RulerHeight;
         int h = VideoLaneHeightConst;
 
-        using (var hdrBg = new SolidBrush(Color.FromArgb(245, 243, 255)))
+        using (var hdrBg = new SolidBrush(Color.FromArgb(30, 24, 48)))
             g.FillRectangle(hdrBg, 0, y, HeaderWidth - 1, h - 1);
-        using (var stripe = new SolidBrush(Color.FromArgb(109, 40, 217)))
-            g.FillRectangle(stripe, 0, y, 5, h - 1);
-        using (var laneBg = new SolidBrush(Color.FromArgb(250, 245, 255)))
+        using (var stripe = new SolidBrush(ModernTheme.AccentViolet))
+            g.FillRectangle(stripe, 0, y, 4, h - 1);
+        using (var laneBg = new SolidBrush(Color.FromArgb(20, 17, 32)))
             g.FillRectangle(laneBg, HeaderWidth, y, content.Width, h - 1);
-        using (var border = new Pen(Color.FromArgb(216, 180, 254)))
+        using (var border = new Pen(Color.FromArgb(76, 48, 128)))
             g.DrawLine(border, 0, y + h - 1, Width, y + h - 1);
 
         string fileName = Path.GetFileName(_project.ReferenceVideoPath ?? "");
@@ -517,9 +558,9 @@ public sealed class AudioTimelineControl : Control
             $"🎬 {fileName}",
             _fontVideoTitle,
             new Rectangle(10, y + 4, HeaderWidth - 46, h - 8),
-            Color.FromArgb(91, 33, 182),
+            Color.FromArgb(196, 181, 253),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        DrawMiniButton(g, GetVideoRemoveButtonRect(), "×", Color.FromArgb(124, 58, 237));
+        DrawMiniButton(g, GetVideoRemoveButtonRect(), "×", Color.FromArgb(167, 139, 250));
 
         // Video bar
         Region oldClip = g.Clip;
@@ -568,8 +609,10 @@ public sealed class AudioTimelineControl : Control
 
         if (bar.Width > 80)
         {
-            string trimHint = _project.ReferenceVideoTrimStartSeconds > 0.01
-                ? $"앞 {_project.ReferenceVideoTrimStartSeconds:0.0}초 잘림 · 길이 {AudioEditorService.FormatTime(visDur)} (우클릭: 자르기)"
+            bool hasStartTrim = _project.ReferenceVideoTrimStartSeconds > 0.01;
+            bool hasEndTrim = _project.ReferenceVideoTrimEndSeconds > 0.01 && _project.ReferenceVideoTrimEndSeconds < _project.ReferenceVideoDuration - 0.05;
+            string trimHint = (hasStartTrim || hasEndTrim)
+                ? $"영상 ({AudioEditorService.FormatTime(visDur)}) · 앞 {(_project.ReferenceVideoTrimStartSeconds):0.0}s / 끝 {(hasEndTrim ? _project.ReferenceVideoTrimEndSeconds : _project.ReferenceVideoDuration):0.0}s (우클릭: 자르기)"
                 : $"참조 영상 ({AudioEditorService.FormatTime(visDur)}) · 우클릭: 자르기";
             Color textColor = _videoThumbnails.Count > 0 ? Color.White : Color.FromArgb(76, 29, 149);
             TextRenderer.DrawText(
@@ -588,12 +631,12 @@ public sealed class AudioTimelineControl : Control
         Rectangle hdr = GetTrackHeaderRect(index);
         Color accent = TrackPalette[index % TrackPalette.Length];
 
-        using (var bg = new SolidBrush(isSelected ? Color.FromArgb(239, 246, 255) : Color.White))
+        using (var bg = new SolidBrush(isSelected ? Color.FromArgb(28, 36, 54) : ModernTheme.DarkSurface))
             g.FillRectangle(bg, hdr.X, hdr.Y, hdr.Width - 1, hdr.Height - 1);
 
         // Left color stripe
-        using (var stripe = new SolidBrush(track.IsMissingFile ? Color.FromArgb(220, 38, 38) : accent))
-            g.FillRectangle(stripe, hdr.X, hdr.Y, 5, hdr.Height - 1);
+        using (var stripe = new SolidBrush(track.IsMissingFile ? ModernTheme.AccentRose : accent))
+            g.FillRectangle(stripe, hdr.X, hdr.Y, 4, hdr.Height - 1);
 
         // Track title
         string title = $"{index + 1}. {track.DisplayName}";
@@ -602,10 +645,10 @@ public sealed class AudioTimelineControl : Control
             title,
             _fontBold,
             new Rectangle(hdr.X + 10, hdr.Y + 8, hdr.Width - 48, 22),
-            track.IsMissingFile ? Color.FromArgb(185, 28, 28) : Color.FromArgb(30, 41, 59),
+            track.IsMissingFile ? Color.FromArgb(248, 113, 113) : ModernTheme.DarkText,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
-        // Volume caption + duration on top-right below delete button or right of slider
+        // Volume caption + duration
         var (muteRect, soloRect, delRect, volTrack) = GetHeaderButtons(hdr);
         string sub = track.IsMissingFile ? "파일 없음" : $"{Math.Round(track.Volume * 100)}%";
         TextRenderer.DrawText(
@@ -613,7 +656,7 @@ public sealed class AudioTimelineControl : Control
             sub,
             _fontSmall,
             new Rectangle(volTrack.Right + 4, hdr.Bottom - 26, hdr.Right - volTrack.Right - 10, 20),
-            track.IsMissingFile ? Color.FromArgb(220, 38, 38) : Color.FromArgb(71, 85, 105),
+            track.IsMissingFile ? Color.FromArgb(248, 113, 113) : ModernTheme.DarkTextSub,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
         // Mini duration text under track title
@@ -622,30 +665,30 @@ public sealed class AudioTimelineControl : Control
             $"길이 {AudioEditorService.FormatTime(track.ClipDuration)}  ·  시작 {AudioEditorService.FormatTime(track.OffsetSeconds)}",
             _fontSmall,
             new Rectangle(hdr.X + 10, hdr.Y + 28, hdr.Width - 44, 16),
-            Color.FromArgb(100, 116, 139),
+            ModernTheme.DarkTextMuted,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
         // Inline volume slider bar
         int barY = volTrack.Top + volTrack.Height / 2 - 2;
-        using (var bgTrack = new SolidBrush(Color.FromArgb(226, 232, 240)))
+        using (var bgTrack = new SolidBrush(Color.FromArgb(46, 53, 72)))
             g.FillRectangle(bgTrack, volTrack.Left, barY, volTrack.Width, 4);
         double volFrac = Math.Clamp(track.Volume / 2.0, 0.0, 1.0);
         int knobX = volTrack.Left + (int)Math.Round(volFrac * volTrack.Width);
-        using (var fillTrack = new SolidBrush(track.IsMuted ? Color.FromArgb(148, 163, 184) : accent))
+        using (var fillTrack = new SolidBrush(track.IsMuted ? ModernTheme.DarkTextMuted : accent))
             g.FillRectangle(fillTrack, volTrack.Left, barY, Math.Max(0, knobX - volTrack.Left), 4);
-        using (var knobBrush = new SolidBrush(track.IsMuted ? Color.FromArgb(100, 116, 139) : accent))
+        using (var knobBrush = new SolidBrush(track.IsMuted ? ModernTheme.DarkTextSub : Color.White))
             g.FillEllipse(knobBrush, knobX - 5, barY - 3, 10, 10);
 
         // M, S, × buttons
-        DrawMiniToggleButton(g, muteRect, "M", track.IsMuted, Color.FromArgb(239, 68, 68));
-        DrawMiniToggleButton(g, soloRect, "S", track.IsSolo, Color.FromArgb(245, 158, 11));
-        DrawMiniButton(g, delRect, "×", Color.FromArgb(100, 116, 139));
+        DrawMiniToggleButton(g, muteRect, "M", track.IsMuted, ModernTheme.AccentRose);
+        DrawMiniToggleButton(g, soloRect, "S", track.IsSolo, ModernTheme.AccentAmber);
+        DrawMiniButton(g, delRect, "×", ModernTheme.DarkTextMuted);
     }
 
     private void DrawMiniToggleButton(Graphics g, Rectangle rect, string text, bool active, Color activeColor)
     {
-        Color bg = active ? activeColor : Color.FromArgb(241, 245, 249);
-        Color fg = active ? Color.White : Color.FromArgb(71, 85, 105);
+        Color bg = active ? activeColor : ModernTheme.DarkElevated;
+        Color fg = active ? Color.White : ModernTheme.DarkTextSub;
         using (var path = CreateRoundedRect(rect, 4))
         using (var b = new SolidBrush(bg))
         {
@@ -667,13 +710,13 @@ public sealed class AudioTimelineControl : Control
             : TrackPalette[index % TrackPalette.Length];
 
         Color fill = isAudible
-            ? Color.FromArgb(isSelected ? 64 : 46, baseColor)
-            : Color.FromArgb(30, 148, 163, 184);
+            ? Color.FromArgb(isSelected ? 78 : 54, baseColor)
+            : Color.FromArgb(26, 100, 116, 139);
         Color border = isAudible
-            ? (isSelected ? baseColor : Color.FromArgb(180, baseColor))
-            : Color.FromArgb(148, 163, 184);
+            ? (isSelected ? baseColor : Color.FromArgb(170, baseColor))
+            : Color.FromArgb(71, 85, 105);
 
-        using (var path = CreateRoundedRect(clip, 6))
+        using (var path = CreateRoundedRect(clip, 7))
         {
             using (var fb = new SolidBrush(fill))
                 g.FillPath(fb, path);
@@ -683,7 +726,7 @@ public sealed class AudioTimelineControl : Control
             {
                 Region prev = g.Clip;
                 g.SetClip(path, CombineMode.Intersect);
-                DrawWaveform(g, track, clip, isAudible ? Color.FromArgb(170, baseColor) : Color.FromArgb(110, 148, 163, 184));
+                DrawWaveform(g, track, clip, isAudible ? Color.FromArgb(215, baseColor) : Color.FromArgb(100, 148, 163, 184));
 
                 // Draw curved fade-in / fade-out overlays (quarter-sine equal-power curve matching FFmpeg curve=qsin)
                 double clipDur = Math.Max(0.01, track.ClipDuration);
@@ -761,7 +804,7 @@ public sealed class AudioTimelineControl : Control
                 label,
                 _fontSmallBold,
                 new Rectangle(clip.Left + 8, clip.Top + 3, clip.Width - 16, 16),
-                Color.FromArgb(30, 41, 59),
+                ModernTheme.DarkText,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
     }
@@ -809,8 +852,12 @@ public sealed class AudioTimelineControl : Control
         {
             _videoContextMenuSec = Math.Clamp(XToTime(e.X), 0.0, Math.Max(0.0, _project.ReferenceVideoVisibleDuration));
             _miTrimToClick.Text = $"이 위치({AudioEditorService.FormatTime(_videoContextMenuSec)})까지 앞부분 자르기";
+            _miTrimEndToClick.Text = $"이 위치({AudioEditorService.FormatTime(_videoContextMenuSec)})부터 뒷부분 삭제";
             _miTrimToPlayhead.Text = $"플레이헤드 위치({AudioEditorService.FormatTime(_playheadSeconds)})까지 앞부분 자르기";
-            _miResetVideoTrim.Enabled = _project.ReferenceVideoTrimStartSeconds > 0.01;
+            _miTrimEndToPlayhead.Text = $"플레이헤드 위치({AudioEditorService.FormatTime(_playheadSeconds)})부터 뒷부분 삭제";
+            bool hasTrim = _project.ReferenceVideoTrimStartSeconds > 0.01 ||
+                           (_project.ReferenceVideoTrimEndSeconds > 0.01 && _project.ReferenceVideoTrimEndSeconds < _project.ReferenceVideoDuration - 0.05);
+            _miResetVideoTrim.Enabled = hasTrim;
             _videoContextMenu.Show(this, e.Location);
             return;
         }

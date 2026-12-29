@@ -121,14 +121,26 @@ public sealed class AudioProject
     public string? ReferenceVideoRelativePath { get; set; }
     public double ReferenceVideoDuration { get; set; }
     public double ReferenceVideoTrimStartSeconds { get; set; }
+    public double ReferenceVideoTrimEndSeconds { get; set; }
     public List<AudioTrack> Tracks { get; set; } = [];
 
     [JsonIgnore]
     public bool HasReferenceVideo => !string.IsNullOrWhiteSpace(ReferenceVideoPath) && File.Exists(ReferenceVideoPath);
 
     [JsonIgnore]
-    public double ReferenceVideoVisibleDuration =>
-        Math.Max(0.0, ReferenceVideoDuration - Math.Clamp(ReferenceVideoTrimStartSeconds, 0.0, ReferenceVideoDuration));
+    public double ReferenceVideoEffectiveEnd =>
+        ReferenceVideoTrimEndSeconds > 0 ? Math.Min(ReferenceVideoTrimEndSeconds, ReferenceVideoDuration) : ReferenceVideoDuration;
+
+    [JsonIgnore]
+    public double ReferenceVideoVisibleDuration
+    {
+        get
+        {
+            double end = ReferenceVideoEffectiveEnd;
+            double start = Math.Clamp(ReferenceVideoTrimStartSeconds, 0.0, Math.Max(0.0, end));
+            return Math.Max(0.0, end - start);
+        }
+    }
 
     [JsonIgnore]
     public double TotalDuration
@@ -239,9 +251,18 @@ public static class AudioProjectStore
             project.ExportFormat = "MP3";
         project.MasterVolume = Math.Clamp(project.MasterVolume, 0.0, 2.0);
         if (project.ReferenceVideoDuration > 0)
+        {
             project.ReferenceVideoTrimStartSeconds = Math.Clamp(project.ReferenceVideoTrimStartSeconds, 0.0, project.ReferenceVideoDuration);
+            if (project.ReferenceVideoTrimEndSeconds <= 0 || project.ReferenceVideoTrimEndSeconds > project.ReferenceVideoDuration)
+                project.ReferenceVideoTrimEndSeconds = 0;
+            else if (project.ReferenceVideoTrimEndSeconds < project.ReferenceVideoTrimStartSeconds)
+                project.ReferenceVideoTrimEndSeconds = project.ReferenceVideoTrimStartSeconds;
+        }
         else
+        {
             project.ReferenceVideoTrimStartSeconds = Math.Max(0.0, project.ReferenceVideoTrimStartSeconds);
+            project.ReferenceVideoTrimEndSeconds = Math.Max(0.0, project.ReferenceVideoTrimEndSeconds);
+        }
         return project;
     }
 }

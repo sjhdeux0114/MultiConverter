@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using MultiConverter.Models;
 using MultiConverter.Services;
+using MultiConverter.UI;
 
 namespace MultiConverter;
 
@@ -36,39 +37,39 @@ public sealed class AudioEditorForm : Form
     private bool _isInspectorExpanded;
 
     // Top toolbar
-    private readonly Button _btnAddTrack = new();
-    private readonly Button _btnLoadVideo = new();
-    private readonly Button _btnOpenProject = new();
-    private readonly Button _btnSaveProject = new();
-    private readonly Button _btnUndo = new();
-    private readonly Button _btnJumpStart = new();
-    private readonly Button _btnPlayPause = new();
-    private readonly Button _btnStop = new();
+    private readonly Button _btnAddTrack = new ModernButton();
+    private readonly Button _btnLoadVideo = new ModernButton();
+    private readonly Button _btnOpenProject = new ModernButton();
+    private readonly Button _btnSaveProject = new ModernButton();
+    private readonly Button _btnUndo = new ModernButton();
+    private readonly Button _btnJumpStart = new ModernButton();
+    private readonly Button _btnPlayPause = new ModernButton();
+    private readonly Button _btnStop = new ModernButton();
     private readonly Label _lblTime = new();
-    private readonly Button _btnZoomOut = new();
-    private readonly Button _btnZoomIn = new();
+    private readonly Button _btnZoomOut = new ModernButton();
+    private readonly Button _btnZoomIn = new ModernButton();
     private readonly TrackBar _trkMasterVol = new();
     private readonly Label _lblMasterVol = new();
     private readonly ComboBox _cmbFormat = new();
-    private readonly Button _btnBounce = new();
+    private readonly Button _btnBounce = new ModernButton();
 
     // Center split (Timeline | Video preview)
     private readonly SplitContainer _splitMain = new();
     private readonly AudioTimelineControl _timeline = new();
     private readonly Label _lblVideoName = new();
-    private readonly Button _btnRemoveVideo = new();
+    private readonly Button _btnRemoveVideo = new ModernButton();
     private readonly PictureBox _picVideo = new();
     private readonly NumericUpDown _numVideoTrimStart = new();
-    private readonly Button _btnResetVideoTrim = new();
+    private readonly Button _btnResetVideoTrim = new ModernButton();
 
     // Bottom selected track editor (collapsible, collapsed by default)
-    private readonly Button _btnToggleInspector = new();
-    private readonly GroupBox _grpTrack = new();
+    private readonly Button _btnToggleInspector = new ModernButton();
+    private readonly Panel _grpTrack = new();
     private readonly Label _lblSelectedTrack = new();
     private readonly NumericUpDown _numOffset = new();
     private readonly NumericUpDown _numTrimStart = new();
     private readonly NumericUpDown _numTrimEnd = new();
-    private readonly Button _btnResetTrim = new();
+    private readonly Button _btnResetTrim = new ModernButton();
 
     private readonly TrackBar _trkVol = new();
     private readonly Label _lblVolVal = new();
@@ -86,7 +87,7 @@ public sealed class AudioEditorForm : Form
     private readonly Label _lblEq4 = new();
     private readonly TrackBar _trkEq5 = new();
     private readonly Label _lblEq5 = new();
-    private readonly Button _btnResetEq = new();
+    private readonly Button _btnResetEq = new ModernButton();
     private CancellationTokenSource? _thumbCts;
 
     // Status bar
@@ -99,11 +100,13 @@ public sealed class AudioEditorForm : Form
         StartPosition = FormStartPosition.CenterParent;
         Size = new Size(1220, 720);
         MinimumSize = new Size(1060, 620);
-        BackColor = Color.FromArgb(248, 250, 252);
+        BackColor = ModernTheme.DarkCanvas;
+        ForeColor = ModernTheme.DarkText;
         Font = new Font("Segoe UI", 9f, FontStyle.Regular);
         KeyPreview = true;
         AllowDrop = true;
         LoadAppIcon();
+        ModernTheme.ApplyDarkTitleBar(this, true);
 
         BuildLayout();
         WireEvents();
@@ -141,21 +144,30 @@ public sealed class AudioEditorForm : Form
             ColumnCount = 1,
             RowCount = 4,
             Padding = new Padding(12),
-            BackColor = Color.FromArgb(248, 250, 252)
+            BackColor = ModernTheme.DarkCanvas
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Toolbar
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));  // Timeline + Video
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Track Inspector
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Status bar
 
-        // --- Row 0: Toolbar ---
+        // --- Row 0: Studio Dark Toolbar Card ---
+        var toolbarCard = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            BackColor = ModernTheme.DarkSurface,
+            Padding = new Padding(10, 8, 10, 8),
+            Margin = new Padding(0, 0, 0, 10)
+        };
         var toolbar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 10)
+            BackColor = ModernTheme.DarkSurface,
+            Margin = Padding.Empty
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -165,22 +177,25 @@ public sealed class AudioEditorForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             WrapContents = false,
+            BackColor = ModernTheme.DarkSurface,
             Margin = Padding.Empty
         };
         StylePrimaryButton(_btnAddTrack, "+ 트랙 추가", 98);
         StyleAccentButton(_btnLoadVideo, "🎬 동영상", 94);
-        StyleSecondaryButton(_btnOpenProject, "열기", 58);
-        StyleSecondaryButton(_btnSaveProject, "저장", 58);
+        StyleSecondaryButton(_btnOpenProject, "열기", 56);
+        StyleSecondaryButton(_btnSaveProject, "저장", 56);
         StyleSecondaryButton(_btnUndo, "↩", 34);
         _btnUndo.Enabled = false;
         StyleSecondaryButton(_btnJumpStart, "◀", 34);
-        StyleSecondaryButton(_btnPlayPause, "▶ 재생", 80);
+        StyleSecondaryButton(_btnPlayPause, "▶ 재생", 82);
         StyleSecondaryButton(_btnStop, "■ 정지", 68);
         _lblTime.Text = "00:00.0 / 00:00.0";
         _lblTime.AutoSize = true;
         _lblTime.Font = new Font("Consolas", 10f, FontStyle.Bold);
-        _lblTime.ForeColor = Color.FromArgb(30, 41, 59);
-        _lblTime.Margin = new Padding(6, 7, 10, 0);
+        _lblTime.ForeColor = Color.FromArgb(56, 189, 248);
+        _lblTime.BackColor = ModernTheme.DarkCanvas;
+        _lblTime.Padding = new Padding(8, 4, 8, 4);
+        _lblTime.Margin = new Padding(4, 3, 10, 0);
         StyleSecondaryButton(_btnZoomOut, "−", 30);
         _btnZoomOut.Margin = new Padding(0, 0, 4, 0);
         StyleSecondaryButton(_btnZoomIn, "+", 30);
@@ -201,19 +216,21 @@ public sealed class AudioEditorForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             WrapContents = false,
+            BackColor = ModernTheme.DarkSurface,
             Margin = Padding.Empty
         };
         var lblMaster = new Label
         {
             Text = "마스터:",
             AutoSize = true,
-            ForeColor = Color.FromArgb(71, 85, 105),
+            ForeColor = ModernTheme.DarkTextSub,
             Margin = new Padding(0, 7, 2, 0)
         };
         _trkMasterVol.Minimum = 0;
         _trkMasterVol.Maximum = 200;
         _trkMasterVol.Value = 100;
         _trkMasterVol.TickStyle = TickStyle.None;
+        _trkMasterVol.BackColor = ModernTheme.DarkSurface;
         _trkMasterVol.Width = 78;
         _trkMasterVol.Height = 26;
         _trkMasterVol.Margin = new Padding(0, 3, 2, 0);
@@ -221,28 +238,32 @@ public sealed class AudioEditorForm : Form
         _lblMasterVol.Text = "100%";
         _lblMasterVol.Width = 40;
         _lblMasterVol.TextAlign = ContentAlignment.MiddleLeft;
-        _lblMasterVol.ForeColor = Color.FromArgb(30, 41, 59);
+        _lblMasterVol.ForeColor = ModernTheme.DarkText;
         _lblMasterVol.Margin = new Padding(0, 7, 8, 0);
 
         _cmbFormat.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbFormat.FlatStyle = FlatStyle.Flat;
+        _cmbFormat.BackColor = ModernTheme.DarkElevated;
+        _cmbFormat.ForeColor = ModernTheme.DarkText;
         _cmbFormat.Width = 74;
         _cmbFormat.Items.AddRange(FormatCatalog.AudioOutputFormats);
         _cmbFormat.SelectedItem = "MP3";
-        _cmbFormat.Margin = new Padding(0, 4, 6, 0);
+        _cmbFormat.Margin = new Padding(0, 4, 8, 0);
 
-        StylePrimaryButton(_btnBounce, "바운싱 저장", 104);
+        StylePrimaryButton(_btnBounce, "바운싱 저장", 106);
         _btnBounce.Margin = Padding.Empty;
 
         rightFlow.Controls.AddRange([lblMaster, _trkMasterVol, _lblMasterVol, _cmbFormat, _btnBounce]);
 
         toolbar.Controls.Add(leftFlow, 0, 0);
         toolbar.Controls.Add(rightFlow, 1, 0);
+        toolbarCard.Controls.Add(toolbar);
 
         // --- Row 1: Center Split (Timeline + Reference Video) ---
         _splitMain.Dock = DockStyle.Fill;
         _splitMain.Orientation = Orientation.Vertical;
         _splitMain.SplitterWidth = 8;
-        _splitMain.BackColor = Color.FromArgb(248, 250, 252);
+        _splitMain.BackColor = ModernTheme.DarkCanvas;
         _splitMain.Panel1MinSize = 0;
         _splitMain.Panel2MinSize = 0;
 
@@ -250,7 +271,7 @@ public sealed class AudioEditorForm : Form
         {
             Dock = DockStyle.Fill,
             BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.White
+            BackColor = ModernTheme.DarkCanvas
         };
         _timeline.Dock = DockStyle.Fill;
         _timeline.Project = _project;
@@ -261,16 +282,16 @@ public sealed class AudioEditorForm : Form
         var videoHost = new Panel
         {
             Dock = DockStyle.Fill,
-            BorderStyle = BorderStyle.FixedSingle,
-            BackColor = Color.FromArgb(15, 23, 42),
-            Padding = new Padding(8)
+            BorderStyle = BorderStyle.None,
+            BackColor = ModernTheme.DarkSurface,
+            Padding = new Padding(10)
         };
         var videoLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 3,
-            BackColor = Color.FromArgb(15, 23, 42)
+            BackColor = ModernTheme.DarkSurface
         };
         videoLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         videoLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -282,26 +303,21 @@ public sealed class AudioEditorForm : Form
             ColumnCount = 2,
             RowCount = 1,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 6)
+            BackColor = ModernTheme.DarkSurface,
+            Margin = new Padding(0, 0, 0, 8)
         };
         videoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         videoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         _lblVideoName.Text = "참조 동영상";
         _lblVideoName.Dock = DockStyle.Fill;
-        _lblVideoName.ForeColor = Color.FromArgb(226, 232, 240);
+        _lblVideoName.ForeColor = ModernTheme.DarkText;
         _lblVideoName.AutoEllipsis = true;
         _lblVideoName.TextAlign = ContentAlignment.MiddleLeft;
-        _lblVideoName.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+        _lblVideoName.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
 
-        _btnRemoveVideo.Text = "영상 제거";
-        _btnRemoveVideo.Width = 72;
-        _btnRemoveVideo.Height = 24;
-        _btnRemoveVideo.FlatStyle = FlatStyle.Flat;
-        _btnRemoveVideo.FlatAppearance.BorderColor = Color.FromArgb(100, 116, 139);
-        _btnRemoveVideo.ForeColor = Color.FromArgb(226, 232, 240);
-        _btnRemoveVideo.BackColor = Color.FromArgb(30, 41, 59);
-        _btnRemoveVideo.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(_btnRemoveVideo, "영상 제거", 74, 26,
+            ModernTheme.DarkElevated, ModernTheme.DarkHover, ModernTheme.DarkTextSub, ModernTheme.DarkBorder, 6);
 
         videoHeader.Controls.Add(_lblVideoName, 0, 0);
         videoHeader.Controls.Add(_btnRemoveVideo, 1, 0);
@@ -315,28 +331,22 @@ public sealed class AudioEditorForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             WrapContents = false,
-            Margin = new Padding(0, 6, 0, 0),
-            BackColor = Color.FromArgb(15, 23, 42)
+            Margin = new Padding(0, 8, 0, 0),
+            BackColor = ModernTheme.DarkSurface
         };
         videoTrimBar.Controls.Add(new Label
         {
             Text = "앞부분 자르기 (초):",
             AutoSize = true,
-            ForeColor = Color.FromArgb(203, 213, 225),
+            ForeColor = ModernTheme.DarkTextSub,
             Margin = new Padding(0, 5, 6, 0)
         });
         ConfigureDecimalBox(_numVideoTrimStart, 0, 36000, 0.1m, 72);
         _numVideoTrimStart.Margin = new Padding(0, 1, 6, 0);
-        _btnResetVideoTrim.Text = "복원";
-        _btnResetVideoTrim.Width = 48;
-        _btnResetVideoTrim.Height = 24;
-        _btnResetVideoTrim.FlatStyle = FlatStyle.Flat;
-        _btnResetVideoTrim.FlatAppearance.BorderColor = Color.FromArgb(100, 116, 139);
-        _btnResetVideoTrim.ForeColor = Color.FromArgb(226, 232, 240);
-        _btnResetVideoTrim.BackColor = Color.FromArgb(30, 41, 59);
-        _btnResetVideoTrim.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(_btnResetVideoTrim, "복원", 50, 26,
+            ModernTheme.DarkElevated, ModernTheme.DarkHover, ModernTheme.DarkText, ModernTheme.DarkBorder, 6);
         _btnResetVideoTrim.Margin = new Padding(0, 1, 0, 0);
-        _toolTip.SetToolTip(_numVideoTrimStart, "동영상 앞부분에서 제외할 길이(초)입니다. 타임라인 영상 바의 왼쪽 끝을 드래그해도 조절됩니다.");
+        _toolTip.SetToolTip(_numVideoTrimStart, "동영상 앞부분에서 제외할 길이(초)입니다. 타임라인 영상 바의 왼쪽 끝을 드래그하거나 우클릭해도 조절됩니다.");
         videoTrimBar.Controls.Add(_numVideoTrimStart);
         videoTrimBar.Controls.Add(_btnResetVideoTrim);
 
@@ -352,30 +362,21 @@ public sealed class AudioEditorForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             Margin = new Padding(0, 8, 0, 4),
-            BackColor = Color.FromArgb(248, 250, 252)
+            BackColor = ModernTheme.DarkCanvas
         };
 
-        _btnToggleInspector.Text = "▸ 선택 트랙 편집 열기";
+        ModernTheme.StyleRoundedButton(_btnToggleInspector, "▸ 선택 트랙 편집 열기", 0, 30,
+            ModernTheme.DarkSurface, ModernTheme.DarkElevated, ModernTheme.DarkText, ModernTheme.DarkBorder, 7, bold: true);
         _btnToggleInspector.Dock = DockStyle.Top;
-        _btnToggleInspector.Height = 28;
-        _btnToggleInspector.FlatStyle = FlatStyle.Flat;
-        _btnToggleInspector.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-        _btnToggleInspector.FlatAppearance.BorderSize = 1;
-        _btnToggleInspector.BackColor = Color.White;
-        _btnToggleInspector.ForeColor = Color.FromArgb(51, 65, 85);
-        _btnToggleInspector.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         _btnToggleInspector.TextAlign = ContentAlignment.MiddleLeft;
-        _btnToggleInspector.Padding = new Padding(8, 0, 0, 0);
-        _btnToggleInspector.Cursor = Cursors.Hand;
+        _btnToggleInspector.Padding = new Padding(10, 0, 0, 0);
 
-        _grpTrack.Text = "선택 트랙 편집";
         _grpTrack.Dock = DockStyle.Top;
         _grpTrack.AutoSize = true;
         _grpTrack.Visible = _isInspectorExpanded;
-        _grpTrack.BackColor = Color.White;
-        _grpTrack.ForeColor = Color.FromArgb(30, 41, 59);
-        _grpTrack.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _grpTrack.Padding = new Padding(12, 8, 12, 10);
+        _grpTrack.BackColor = ModernTheme.DarkSurface;
+        _grpTrack.ForeColor = ModernTheme.DarkText;
+        _grpTrack.Padding = new Padding(14, 10, 14, 12);
         _grpTrack.Margin = new Padding(0, 4, 0, 0);
 
         var inspector = new TableLayoutPanel
@@ -384,6 +385,7 @@ public sealed class AudioEditorForm : Form
             ColumnCount = 3,
             RowCount = 2,
             AutoSize = true,
+            BackColor = ModernTheme.DarkSurface,
             Font = new Font("Segoe UI", 9f, FontStyle.Regular)
         };
         inspector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
@@ -394,7 +396,7 @@ public sealed class AudioEditorForm : Form
 
         _lblSelectedTrack.Text = "편집할 트랙을 선택하세요";
         _lblSelectedTrack.AutoSize = true;
-        _lblSelectedTrack.ForeColor = Color.FromArgb(71, 85, 105);
+        _lblSelectedTrack.ForeColor = ModernTheme.DarkTextSub;
         _lblSelectedTrack.Margin = new Padding(0, 0, 0, 8);
         inspector.SetColumnSpan(_lblSelectedTrack, 3);
         inspector.Controls.Add(_lblSelectedTrack, 0, 0);
@@ -415,10 +417,12 @@ public sealed class AudioEditorForm : Form
         _trkVol.Maximum = 200;
         _trkVol.Value = 100;
         _trkVol.TickStyle = TickStyle.None;
+        _trkVol.BackColor = ModernTheme.DarkSurface;
         _trkVol.Width = 115;
         _trkVol.Height = 26;
         _lblVolVal.Text = "100%";
         _lblVolVal.Width = 42;
+        _lblVolVal.ForeColor = ModernTheme.DarkText;
         _lblVolVal.TextAlign = ContentAlignment.MiddleRight;
         ConfigureDecimalBox(_numFadeIn, 0, 600, 0.1m, 72);
         ConfigureDecimalBox(_numFadeOut, 0, 600, 0.1m, 72);
@@ -429,6 +433,9 @@ public sealed class AudioEditorForm : Form
         // Section 3: 5-Band EQ
         var eqPanel = CreateSectionFlow("간단 EQ (5밴드)");
         _cmbEqPreset.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbEqPreset.FlatStyle = FlatStyle.Flat;
+        _cmbEqPreset.BackColor = ModernTheme.DarkElevated;
+        _cmbEqPreset.ForeColor = ModernTheme.DarkText;
         _cmbEqPreset.Width = 104;
         _cmbEqPreset.Items.AddRange(["기본", "저음 강화", "보컬 강조", "고음 선명", "V자 (신나게)"]);
         _cmbEqPreset.SelectedIndex = 0;
@@ -438,11 +445,11 @@ public sealed class AudioEditorForm : Form
         ConfigureEqTrackBar(_trkEq3);
         ConfigureEqTrackBar(_trkEq4);
         ConfigureEqTrackBar(_trkEq5);
-        _lblEq1.Text = "0 dB"; _lblEq1.Width = 44; _lblEq1.TextAlign = ContentAlignment.MiddleRight;
-        _lblEq2.Text = "0 dB"; _lblEq2.Width = 44; _lblEq2.TextAlign = ContentAlignment.MiddleRight;
-        _lblEq3.Text = "0 dB"; _lblEq3.Width = 44; _lblEq3.TextAlign = ContentAlignment.MiddleRight;
-        _lblEq4.Text = "0 dB"; _lblEq4.Width = 44; _lblEq4.TextAlign = ContentAlignment.MiddleRight;
-        _lblEq5.Text = "0 dB"; _lblEq5.Width = 44; _lblEq5.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq1.Text = "0 dB"; _lblEq1.Width = 44; _lblEq1.ForeColor = ModernTheme.DarkText; _lblEq1.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq2.Text = "0 dB"; _lblEq2.Width = 44; _lblEq2.ForeColor = ModernTheme.DarkText; _lblEq2.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq3.Text = "0 dB"; _lblEq3.Width = 44; _lblEq3.ForeColor = ModernTheme.DarkText; _lblEq3.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq4.Text = "0 dB"; _lblEq4.Width = 44; _lblEq4.ForeColor = ModernTheme.DarkText; _lblEq4.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq5.Text = "0 dB"; _lblEq5.Width = 44; _lblEq5.ForeColor = ModernTheme.DarkText; _lblEq5.TextAlign = ContentAlignment.MiddleRight;
 
         eqPanel.Controls.Add(MakeLabeledRow("프리셋:", _cmbEqPreset, _btnResetEq));
         eqPanel.Controls.Add(MakeLabeledRow("60Hz:", _trkEq1, _lblEq1));
@@ -462,10 +469,10 @@ public sealed class AudioEditorForm : Form
         _lblStatus.Dock = DockStyle.Fill;
         _lblStatus.Height = 22;
         _lblStatus.TextAlign = ContentAlignment.MiddleLeft;
-        _lblStatus.ForeColor = Color.FromArgb(71, 85, 105);
+        _lblStatus.ForeColor = ModernTheme.DarkTextSub;
         _lblStatus.Text = "Ctrl+휠: 줌 · Ctrl+클립 양끝 드래그: 페이드 인/아웃 · Ctrl+Z: 실행 취소(3회) · 영상 바 우클릭: 자르기 · Space: 재생";
 
-        root.Controls.Add(toolbar, 0, 0);
+        root.Controls.Add(toolbarCard, 0, 0);
         root.Controls.Add(_splitMain, 0, 1);
         root.Controls.Add(inspectorHost, 0, 2);
         root.Controls.Add(_lblStatus, 0, 3);
@@ -481,6 +488,7 @@ public sealed class AudioEditorForm : Form
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
+            BackColor = ModernTheme.DarkSurface,
             Margin = new Padding(0, 0, 12, 0)
         };
         panel.Controls.Add(new Label
@@ -488,7 +496,7 @@ public sealed class AudioEditorForm : Form
             Text = title,
             AutoSize = true,
             Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(30, 64, 175),
+            ForeColor = Color.FromArgb(96, 165, 250),
             Margin = new Padding(0, 0, 0, 5)
         });
         return panel;
@@ -500,6 +508,7 @@ public sealed class AudioEditorForm : Form
         {
             AutoSize = true,
             WrapContents = false,
+            BackColor = ModernTheme.DarkSurface,
             Margin = new Padding(0, 2, 0, 2)
         };
         row.Controls.Add(new Label
@@ -508,7 +517,7 @@ public sealed class AudioEditorForm : Form
             Width = 86,
             Height = 26,
             TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = Color.FromArgb(71, 85, 105),
+            ForeColor = ModernTheme.DarkTextSub,
             Margin = Padding.Empty
         });
         ctrl.Margin = new Padding(0, 1, 6, 0);
@@ -525,7 +534,7 @@ public sealed class AudioEditorForm : Form
     {
         Text = text,
         AutoSize = true,
-        ForeColor = Color.FromArgb(100, 116, 139),
+        ForeColor = ModernTheme.DarkTextMuted,
         Padding = new Padding(0, 4, 0, 0)
     };
 
@@ -536,6 +545,9 @@ public sealed class AudioEditorForm : Form
         num.Maximum = max;
         num.Increment = inc;
         num.Width = width;
+        num.BackColor = ModernTheme.DarkElevated;
+        num.ForeColor = ModernTheme.DarkText;
+        num.BorderStyle = BorderStyle.FixedSingle;
     }
 
     private static void ConfigureEqTrackBar(TrackBar trk)
@@ -544,49 +556,29 @@ public sealed class AudioEditorForm : Form
         trk.Maximum = 12;
         trk.Value = 0;
         trk.TickStyle = TickStyle.None;
+        trk.BackColor = ModernTheme.DarkSurface;
         trk.Width = 115;
         trk.Height = 26;
     }
 
     private static void StylePrimaryButton(Button btn, string text, int width, int height = 30)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderSize = 0;
-        btn.BackColor = Color.FromArgb(37, 99, 235);
-        btn.ForeColor = Color.White;
-        btn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            ModernTheme.AccentBlue, ModernTheme.AccentBlueHover, Color.White, null, 7, bold: true);
         btn.Margin = new Padding(0, 0, 6, 0);
     }
 
     private static void StyleAccentButton(Button btn, string text, int width, int height = 30)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderSize = 0;
-        btn.BackColor = Color.FromArgb(124, 58, 237);
-        btn.ForeColor = Color.White;
-        btn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            ModernTheme.AccentViolet, ModernTheme.AccentVioletHover, Color.White, null, 7, bold: true);
         btn.Margin = new Padding(0, 0, 6, 0);
     }
 
     private static void StyleSecondaryButton(Button btn, string text, int width, int height = 30)
     {
-        btn.Text = text;
-        btn.Width = width;
-        btn.Height = height;
-        btn.FlatStyle = FlatStyle.Flat;
-        btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-        btn.FlatAppearance.BorderSize = 1;
-        btn.BackColor = Color.White;
-        btn.ForeColor = Color.FromArgb(30, 41, 59);
-        btn.Cursor = Cursors.Hand;
+        ModernTheme.StyleRoundedButton(btn, text, width, height,
+            ModernTheme.DarkElevated, ModernTheme.DarkHover, ModernTheme.DarkText, ModernTheme.DarkBorder, 7);
         btn.Margin = new Padding(0, 0, 6, 0);
     }
 
@@ -663,7 +655,14 @@ public sealed class AudioEditorForm : Form
         _btnResetVideoTrim.Click += (_, _) =>
         {
             if (!_project.HasReferenceVideo) return;
+            PushUndoSnapshot();
+            _project.ReferenceVideoTrimEndSeconds = 0.0;
             _numVideoTrimStart.Value = 0;
+            SyncVideoTrimToLinkedAudioTrack();
+            _timeline.RefreshTimeline();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            MarkDirty();
         };
 
         // Inspector events
@@ -857,6 +856,7 @@ public sealed class AudioEditorForm : Form
         _project.ReferenceVideoPath = videoPath;
         _project.ReferenceVideoDuration = duration > 0 ? duration : 10.0;
         _project.ReferenceVideoTrimStartSeconds = 0.0;
+        _project.ReferenceVideoTrimEndSeconds = 0.0;
         _lblVideoName.Text = Path.GetFileName(videoPath);
 
         // Remove any previous reference video audio track before linking the new one
@@ -934,7 +934,9 @@ public sealed class AudioEditorForm : Form
     {
         AudioTrack? linked = _project.Tracks.FirstOrDefault(t => t.IsFromReferenceVideo);
         if (linked is null) return;
-        linked.TrimStartSeconds = Math.Clamp(_project.ReferenceVideoTrimStartSeconds, 0.0, Math.Max(0.0, linked.SourceDuration - 0.1));
+        double effectiveEnd = _project.ReferenceVideoEffectiveEnd;
+        linked.TrimStartSeconds = Math.Clamp(_project.ReferenceVideoTrimStartSeconds, 0.0, Math.Max(0.0, effectiveEnd - 0.1));
+        linked.TrimEndSeconds = Math.Clamp(effectiveEnd, linked.TrimStartSeconds + 0.1, linked.SourceDuration);
         linked.OffsetSeconds = 0.0;
         linked.NormalizeRanges();
     }
@@ -951,6 +953,7 @@ public sealed class AudioEditorForm : Form
         _project.ReferenceVideoRelativePath = null;
         _project.ReferenceVideoDuration = 0;
         _project.ReferenceVideoTrimStartSeconds = 0;
+        _project.ReferenceVideoTrimEndSeconds = 0;
         SyncVideoTrimControls();
         SetPreviewImage(null);
         UpdateVideoPanelVisibility();
