@@ -151,6 +151,66 @@ internal static class Program
                     return 55;
             }
 
+            // 11. Test Audio multitrack project save/load, trim, volume, EQ, fade, and bounce
+            double dur = await AudioEditorService.ProbeDurationAsync(sampleWav);
+            if (dur < 0.3) return 60;
+
+            float[] peaks = await AudioEditorService.ExtractWaveformPeaksAsync(sampleWav, 40);
+            if (peaks.Length == 0) return 61;
+
+            var proj = new AudioProject
+            {
+                Name = "selftest_mix",
+                MasterVolume = 0.9,
+                ExportFormat = "MP3",
+                Tracks =
+                [
+                    new AudioTrack
+                    {
+                        FilePath = sampleWav,
+                        DisplayName = "tone_a.wav",
+                        SourceDuration = dur,
+                        OffsetSeconds = 0.0,
+                        TrimStartSeconds = 0.05,
+                        TrimEndSeconds = Math.Min(dur, 0.45),
+                        Volume = 0.8,
+                        FadeInSeconds = 0.05,
+                        FadeOutSeconds = 0.05,
+                        EqBand1Db = 3,
+                        EqBand2Db = 1,
+                        EqBand3Db = -2,
+                        EqBand4Db = 1,
+                        EqBand5Db = 2
+                    },
+                    new AudioTrack
+                    {
+                        FilePath = sampleWav,
+                        DisplayName = "tone_b.wav",
+                        SourceDuration = dur,
+                        OffsetSeconds = 0.25,
+                        TrimStartSeconds = 0.0,
+                        TrimEndSeconds = dur,
+                        Volume = 0.6,
+                        FadeInSeconds = 0.05,
+                        FadeOutSeconds = 0.05
+                    }
+                ]
+            };
+
+            string projPath = Path.Combine(tempDir, "test_project.mcproj");
+            AudioProjectStore.Save(proj, projPath);
+            var loaded = AudioProjectStore.Load(projPath);
+            if (loaded.Tracks.Count != 2 || Math.Abs(loaded.Tracks[1].OffsetSeconds - 0.25) > 0.01)
+                return 62;
+
+            string bouncedMp3 = Path.Combine(tempDir, "bounced.mp3");
+            var bounceRes = await AudioEditorService.BounceAsync(loaded, bouncedMp3, "MP3");
+            if (!bounceRes.Success || !File.Exists(bouncedMp3) || new FileInfo(bouncedMp3).Length == 0)
+                return 63;
+
+            double bouncedDur = await AudioEditorService.ProbeDurationAsync(bouncedMp3);
+            if (bouncedDur < 0.6) return 64;
+
             return 0;
         }
         finally

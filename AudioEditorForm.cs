@@ -1,0 +1,1665 @@
+using System.Reflection;
+using System.Text.Json;
+using MultiConverter.Models;
+using MultiConverter.Services;
+
+namespace MultiConverter;
+
+public sealed class AudioEditorForm : Form
+{
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".m4v", ".flv", ".mpg", ".mpeg", ".ts"
+    };
+
+    private AudioProject _project = new();
+    private string? _projectFilePath;
+    private bool _isDirty;
+    private bool _previewDirty = true;
+    private bool _isUpdatingControls;
+    private bool _isPlaying;
+    private bool _isPaused;
+    private bool _isRenderingPreview;
+    private string? _previewWavPath;
+    private double _playStartTime;
+    private DateTime _playWallClockStart;
+
+    private readonly SimpleAudioPlayer _player = new();
+    private readonly System.Windows.Forms.Timer _playTimer = new() { Interval = 50 };
+    private CancellationTokenSource? _videoCts;
+    private CancellationTokenSource? _frameSeekCts;
+    private CancellationTokenSource? _bounceCts;
+
+    private const int MaxUndoSteps = 3;
+    private readonly List<string> _undoStack = [];
+    private readonly Dictionary<Guid, float[]> _waveformCache = [];
+    private bool _isInspectorExpanded;
+
+    // Top toolbar
+    private readonly Button _btnAddTrack = new();
+    private readonly Button _btnLoadVideo = new();
+    private readonly Button _btnOpenProject = new();
+    private readonly Button _btnSaveProject = new();
+    private readonly Button _btnUndo = new();
+    private readonly Button _btnJumpStart = new();
+    private readonly Button _btnPlayPause = new();
+    private readonly Button _btnStop = new();
+    private readonly Label _lblTime = new();
+    private readonly Button _btnZoomOut = new();
+    private readonly Button _btnZoomIn = new();
+    private readonly TrackBar _trkMasterVol = new();
+    private readonly Label _lblMasterVol = new();
+    private readonly ComboBox _cmbFormat = new();
+    private readonly Button _btnBounce = new();
+
+    // Center split (Timeline | Video preview)
+    private readonly SplitContainer _splitMain = new();
+    private readonly AudioTimelineControl _timeline = new();
+    private readonly Label _lblVideoName = new();
+    private readonly Button _btnRemoveVideo = new();
+    private readonly PictureBox _picVideo = new();
+    private readonly NumericUpDown _numVideoTrimStart = new();
+    private readonly Button _btnResetVideoTrim = new();
+
+    // Bottom selected track editor (collapsible, collapsed by default)
+    private readonly Button _btnToggleInspector = new();
+    private readonly GroupBox _grpTrack = new();
+    private readonly Label _lblSelectedTrack = new();
+    private readonly NumericUpDown _numOffset = new();
+    private readonly NumericUpDown _numTrimStart = new();
+    private readonly NumericUpDown _numTrimEnd = new();
+    private readonly Button _btnResetTrim = new();
+
+    private readonly TrackBar _trkVol = new();
+    private readonly Label _lblVolVal = new();
+    private readonly NumericUpDown _numFadeIn = new();
+    private readonly NumericUpDown _numFadeOut = new();
+
+    private readonly ComboBox _cmbEqPreset = new();
+    private readonly TrackBar _trkEq1 = new();
+    private readonly Label _lblEq1 = new();
+    private readonly TrackBar _trkEq2 = new();
+    private readonly Label _lblEq2 = new();
+    private readonly TrackBar _trkEq3 = new();
+    private readonly Label _lblEq3 = new();
+    private readonly TrackBar _trkEq4 = new();
+    private readonly Label _lblEq4 = new();
+    private readonly TrackBar _trkEq5 = new();
+    private readonly Label _lblEq5 = new();
+    private readonly Button _btnResetEq = new();
+    private CancellationTokenSource? _thumbCts;
+
+    // Status bar
+    private readonly Label _lblStatus = new();
+    private readonly ToolTip _toolTip = new();
+
+    public AudioEditorForm(IEnumerable<string>? initialAudioFiles = null)
+    {
+        Text = "오디오 멀티트랙 편집기 - MultiConverter";
+        StartPosition = FormStartPosition.CenterParent;
+        Size = new Size(1220, 720);
+        MinimumSize = new Size(1060, 620);
+        BackColor = Color.FromArgb(248, 250, 252);
+        Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+        KeyPreview = true;
+        AllowDrop = true;
+        LoadAppIcon();
+
+        BuildLayout();
+        WireEvents();
+        UpdateVideoPanelVisibility();
+        UpdateSelectedTrackControls();
+        UpdateTitle();
+
+        if (initialAudioFiles is not null)
+        {
+            var files = initialAudioFiles.Where(File.Exists).ToList();
+            if (files.Count > 0)
+            {
+                Shown += async (_, _) => await AddFilesAsync(files);
+            }
+        }
+    }
+
+    private void LoadAppIcon()
+    {
+        try
+        {
+            using Stream? stream = Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("MultiConverter.Assets.app.ico");
+            if (stream is not null)
+                Icon = new Icon(stream);
+        }
+        catch { }
+    }
+
+    private void BuildLayout()
+    {
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(12),
+            BackColor = Color.FromArgb(248, 250, 252)
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Toolbar
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));  // Timeline + Video
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Track Inspector
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // Status bar
+
+        // --- Row 0: Toolbar ---
+        var toolbar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var leftFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        StylePrimaryButton(_btnAddTrack, "+ 트랙 추가", 98);
+        StyleAccentButton(_btnLoadVideo, "🎬 동영상", 94);
+        StyleSecondaryButton(_btnOpenProject, "열기", 58);
+        StyleSecondaryButton(_btnSaveProject, "저장", 58);
+        StyleSecondaryButton(_btnUndo, "↩", 34);
+        _btnUndo.Enabled = false;
+        StyleSecondaryButton(_btnJumpStart, "◀", 34);
+        StyleSecondaryButton(_btnPlayPause, "▶ 재생", 80);
+        StyleSecondaryButton(_btnStop, "■ 정지", 68);
+        _lblTime.Text = "00:00.0 / 00:00.0";
+        _lblTime.AutoSize = true;
+        _lblTime.Font = new Font("Consolas", 10f, FontStyle.Bold);
+        _lblTime.ForeColor = Color.FromArgb(30, 41, 59);
+        _lblTime.Margin = new Padding(6, 7, 10, 0);
+        StyleSecondaryButton(_btnZoomOut, "−", 30);
+        _btnZoomOut.Margin = new Padding(0, 0, 4, 0);
+        StyleSecondaryButton(_btnZoomIn, "+", 30);
+
+        _toolTip.SetToolTip(_btnUndo, "실행 취소 (Ctrl+Z, 최대 3단계)");
+        _toolTip.SetToolTip(_btnLoadVideo, "싱크 확인용 참조 동영상을 불러옵니다 (재생 전용)");
+        _toolTip.SetToolTip(_btnPlayPause, "재생 / 일시정지 (Space)");
+        _toolTip.SetToolTip(_btnZoomOut, "타임라인 축소 (Ctrl + 휠)");
+        _toolTip.SetToolTip(_btnZoomIn, "타임라인 확대 (Ctrl + 휠)");
+
+        leftFlow.Controls.AddRange([
+            _btnAddTrack, _btnLoadVideo, _btnOpenProject, _btnSaveProject, _btnUndo,
+            _btnJumpStart, _btnPlayPause, _btnStop, _lblTime, _btnZoomOut, _btnZoomIn
+        ]);
+
+        var rightFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        var lblMaster = new Label
+        {
+            Text = "마스터:",
+            AutoSize = true,
+            ForeColor = Color.FromArgb(71, 85, 105),
+            Margin = new Padding(0, 7, 2, 0)
+        };
+        _trkMasterVol.Minimum = 0;
+        _trkMasterVol.Maximum = 200;
+        _trkMasterVol.Value = 100;
+        _trkMasterVol.TickStyle = TickStyle.None;
+        _trkMasterVol.Width = 78;
+        _trkMasterVol.Height = 26;
+        _trkMasterVol.Margin = new Padding(0, 3, 2, 0);
+
+        _lblMasterVol.Text = "100%";
+        _lblMasterVol.Width = 40;
+        _lblMasterVol.TextAlign = ContentAlignment.MiddleLeft;
+        _lblMasterVol.ForeColor = Color.FromArgb(30, 41, 59);
+        _lblMasterVol.Margin = new Padding(0, 7, 8, 0);
+
+        _cmbFormat.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbFormat.Width = 74;
+        _cmbFormat.Items.AddRange(FormatCatalog.AudioOutputFormats);
+        _cmbFormat.SelectedItem = "MP3";
+        _cmbFormat.Margin = new Padding(0, 4, 6, 0);
+
+        StylePrimaryButton(_btnBounce, "바운싱 저장", 104);
+        _btnBounce.Margin = Padding.Empty;
+
+        rightFlow.Controls.AddRange([lblMaster, _trkMasterVol, _lblMasterVol, _cmbFormat, _btnBounce]);
+
+        toolbar.Controls.Add(leftFlow, 0, 0);
+        toolbar.Controls.Add(rightFlow, 1, 0);
+
+        // --- Row 1: Center Split (Timeline + Reference Video) ---
+        _splitMain.Dock = DockStyle.Fill;
+        _splitMain.Orientation = Orientation.Vertical;
+        _splitMain.SplitterWidth = 8;
+        _splitMain.BackColor = Color.FromArgb(248, 250, 252);
+        _splitMain.Panel1MinSize = 0;
+        _splitMain.Panel2MinSize = 0;
+
+        var timelineHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White
+        };
+        _timeline.Dock = DockStyle.Fill;
+        _timeline.Project = _project;
+        timelineHost.Controls.Add(_timeline);
+        _splitMain.Panel1.Controls.Add(timelineHost);
+
+        // Video Preview Panel
+        var videoHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.FromArgb(15, 23, 42),
+            Padding = new Padding(8)
+        };
+        var videoLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = Color.FromArgb(15, 23, 42)
+        };
+        videoLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        videoLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        videoLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var videoHeader = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        videoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        videoHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _lblVideoName.Text = "참조 동영상";
+        _lblVideoName.Dock = DockStyle.Fill;
+        _lblVideoName.ForeColor = Color.FromArgb(226, 232, 240);
+        _lblVideoName.AutoEllipsis = true;
+        _lblVideoName.TextAlign = ContentAlignment.MiddleLeft;
+        _lblVideoName.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+
+        _btnRemoveVideo.Text = "영상 제거";
+        _btnRemoveVideo.Width = 72;
+        _btnRemoveVideo.Height = 24;
+        _btnRemoveVideo.FlatStyle = FlatStyle.Flat;
+        _btnRemoveVideo.FlatAppearance.BorderColor = Color.FromArgb(100, 116, 139);
+        _btnRemoveVideo.ForeColor = Color.FromArgb(226, 232, 240);
+        _btnRemoveVideo.BackColor = Color.FromArgb(30, 41, 59);
+        _btnRemoveVideo.Cursor = Cursors.Hand;
+
+        videoHeader.Controls.Add(_lblVideoName, 0, 0);
+        videoHeader.Controls.Add(_btnRemoveVideo, 1, 0);
+
+        _picVideo.Dock = DockStyle.Fill;
+        _picVideo.BackColor = Color.Black;
+        _picVideo.SizeMode = PictureBoxSizeMode.Zoom;
+
+        var videoTrimBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            WrapContents = false,
+            Margin = new Padding(0, 6, 0, 0),
+            BackColor = Color.FromArgb(15, 23, 42)
+        };
+        videoTrimBar.Controls.Add(new Label
+        {
+            Text = "앞부분 자르기 (초):",
+            AutoSize = true,
+            ForeColor = Color.FromArgb(203, 213, 225),
+            Margin = new Padding(0, 5, 6, 0)
+        });
+        ConfigureDecimalBox(_numVideoTrimStart, 0, 36000, 0.1m, 72);
+        _numVideoTrimStart.Margin = new Padding(0, 1, 6, 0);
+        _btnResetVideoTrim.Text = "복원";
+        _btnResetVideoTrim.Width = 48;
+        _btnResetVideoTrim.Height = 24;
+        _btnResetVideoTrim.FlatStyle = FlatStyle.Flat;
+        _btnResetVideoTrim.FlatAppearance.BorderColor = Color.FromArgb(100, 116, 139);
+        _btnResetVideoTrim.ForeColor = Color.FromArgb(226, 232, 240);
+        _btnResetVideoTrim.BackColor = Color.FromArgb(30, 41, 59);
+        _btnResetVideoTrim.Cursor = Cursors.Hand;
+        _btnResetVideoTrim.Margin = new Padding(0, 1, 0, 0);
+        _toolTip.SetToolTip(_numVideoTrimStart, "동영상 앞부분에서 제외할 길이(초)입니다. 타임라인 영상 바의 왼쪽 끝을 드래그해도 조절됩니다.");
+        videoTrimBar.Controls.Add(_numVideoTrimStart);
+        videoTrimBar.Controls.Add(_btnResetVideoTrim);
+
+        videoLayout.Controls.Add(videoHeader, 0, 0);
+        videoLayout.Controls.Add(_picVideo, 0, 1);
+        videoLayout.Controls.Add(videoTrimBar, 0, 2);
+        videoHost.Controls.Add(videoLayout);
+        _splitMain.Panel2.Controls.Add(videoHost);
+
+        // --- Row 2: Collapsible Bottom Track Inspector (default: collapsed) ---
+        var inspectorHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            Margin = new Padding(0, 8, 0, 4),
+            BackColor = Color.FromArgb(248, 250, 252)
+        };
+
+        _btnToggleInspector.Text = "▸ 선택 트랙 편집 열기";
+        _btnToggleInspector.Dock = DockStyle.Top;
+        _btnToggleInspector.Height = 28;
+        _btnToggleInspector.FlatStyle = FlatStyle.Flat;
+        _btnToggleInspector.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+        _btnToggleInspector.FlatAppearance.BorderSize = 1;
+        _btnToggleInspector.BackColor = Color.White;
+        _btnToggleInspector.ForeColor = Color.FromArgb(51, 65, 85);
+        _btnToggleInspector.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        _btnToggleInspector.TextAlign = ContentAlignment.MiddleLeft;
+        _btnToggleInspector.Padding = new Padding(8, 0, 0, 0);
+        _btnToggleInspector.Cursor = Cursors.Hand;
+
+        _grpTrack.Text = "선택 트랙 편집";
+        _grpTrack.Dock = DockStyle.Top;
+        _grpTrack.AutoSize = true;
+        _grpTrack.Visible = _isInspectorExpanded;
+        _grpTrack.BackColor = Color.White;
+        _grpTrack.ForeColor = Color.FromArgb(30, 41, 59);
+        _grpTrack.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        _grpTrack.Padding = new Padding(12, 8, 12, 10);
+        _grpTrack.Margin = new Padding(0, 4, 0, 0);
+
+        var inspector = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 2,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+        inspector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        inspector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30f));
+        inspector.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
+        inspector.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        inspector.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        _lblSelectedTrack.Text = "편집할 트랙을 선택하세요";
+        _lblSelectedTrack.AutoSize = true;
+        _lblSelectedTrack.ForeColor = Color.FromArgb(71, 85, 105);
+        _lblSelectedTrack.Margin = new Padding(0, 0, 0, 8);
+        inspector.SetColumnSpan(_lblSelectedTrack, 3);
+        inspector.Controls.Add(_lblSelectedTrack, 0, 0);
+
+        // Section 1: Trim & Offset
+        var trimPanel = CreateSectionFlow("구간 편집 (초)");
+        ConfigureDecimalBox(_numOffset, 0, 36000, 0.1m, 72);
+        ConfigureDecimalBox(_numTrimStart, 0, 36000, 0.1m, 72);
+        ConfigureDecimalBox(_numTrimEnd, 0, 36000, 0.1m, 72);
+        StyleSecondaryButton(_btnResetTrim, "전체 복원", 74, 26);
+        trimPanel.Controls.Add(MakeLabeledRow("시작 위치:", _numOffset));
+        trimPanel.Controls.Add(MakeLabeledRow("자르기 시작:", _numTrimStart));
+        trimPanel.Controls.Add(MakeLabeledRow("자르기 끝:", _numTrimEnd, _btnResetTrim));
+
+        // Section 2: Volume & Fade
+        var volPanel = CreateSectionFlow("볼륨 · 페이드");
+        _trkVol.Minimum = 0;
+        _trkVol.Maximum = 200;
+        _trkVol.Value = 100;
+        _trkVol.TickStyle = TickStyle.None;
+        _trkVol.Width = 115;
+        _trkVol.Height = 26;
+        _lblVolVal.Text = "100%";
+        _lblVolVal.Width = 42;
+        _lblVolVal.TextAlign = ContentAlignment.MiddleRight;
+        ConfigureDecimalBox(_numFadeIn, 0, 600, 0.1m, 72);
+        ConfigureDecimalBox(_numFadeOut, 0, 600, 0.1m, 72);
+        volPanel.Controls.Add(MakeLabeledRow("볼륨:", _trkVol, _lblVolVal));
+        volPanel.Controls.Add(MakeLabeledRow("페이드 인:", _numFadeIn, MakeUnit("초")));
+        volPanel.Controls.Add(MakeLabeledRow("페이드 아웃:", _numFadeOut, MakeUnit("초")));
+
+        // Section 3: 5-Band EQ
+        var eqPanel = CreateSectionFlow("간단 EQ (5밴드)");
+        _cmbEqPreset.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbEqPreset.Width = 104;
+        _cmbEqPreset.Items.AddRange(["기본", "저음 강화", "보컬 강조", "고음 선명", "V자 (신나게)"]);
+        _cmbEqPreset.SelectedIndex = 0;
+        StyleSecondaryButton(_btnResetEq, "EQ 초기화", 76, 24);
+        ConfigureEqTrackBar(_trkEq1);
+        ConfigureEqTrackBar(_trkEq2);
+        ConfigureEqTrackBar(_trkEq3);
+        ConfigureEqTrackBar(_trkEq4);
+        ConfigureEqTrackBar(_trkEq5);
+        _lblEq1.Text = "0 dB"; _lblEq1.Width = 44; _lblEq1.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq2.Text = "0 dB"; _lblEq2.Width = 44; _lblEq2.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq3.Text = "0 dB"; _lblEq3.Width = 44; _lblEq3.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq4.Text = "0 dB"; _lblEq4.Width = 44; _lblEq4.TextAlign = ContentAlignment.MiddleRight;
+        _lblEq5.Text = "0 dB"; _lblEq5.Width = 44; _lblEq5.TextAlign = ContentAlignment.MiddleRight;
+
+        eqPanel.Controls.Add(MakeLabeledRow("프리셋:", _cmbEqPreset, _btnResetEq));
+        eqPanel.Controls.Add(MakeLabeledRow("60Hz:", _trkEq1, _lblEq1));
+        eqPanel.Controls.Add(MakeLabeledRow("230Hz:", _trkEq2, _lblEq2));
+        eqPanel.Controls.Add(MakeLabeledRow("910Hz:", _trkEq3, _lblEq3));
+        eqPanel.Controls.Add(MakeLabeledRow("3.6kHz:", _trkEq4, _lblEq4));
+        eqPanel.Controls.Add(MakeLabeledRow("14kHz:", _trkEq5, _lblEq5));
+
+        inspector.Controls.Add(trimPanel, 0, 1);
+        inspector.Controls.Add(volPanel, 1, 1);
+        inspector.Controls.Add(eqPanel, 2, 1);
+        _grpTrack.Controls.Add(inspector);
+        inspectorHost.Controls.Add(_grpTrack);
+        inspectorHost.Controls.Add(_btnToggleInspector);
+
+        // --- Row 3: Status bar ---
+        _lblStatus.Dock = DockStyle.Fill;
+        _lblStatus.Height = 22;
+        _lblStatus.TextAlign = ContentAlignment.MiddleLeft;
+        _lblStatus.ForeColor = Color.FromArgb(71, 85, 105);
+        _lblStatus.Text = "Ctrl+휠: 줌 · Ctrl+클립 양끝 드래그: 페이드 인/아웃 · Ctrl+Z: 실행 취소(3회) · 영상 바 우클릭: 자르기 · Space: 재생";
+
+        root.Controls.Add(toolbar, 0, 0);
+        root.Controls.Add(_splitMain, 0, 1);
+        root.Controls.Add(inspectorHost, 0, 2);
+        root.Controls.Add(_lblStatus, 0, 3);
+
+        Controls.Add(root);
+    }
+
+    private static FlowLayoutPanel CreateSectionFlow(string title)
+    {
+        var panel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 12, 0)
+        };
+        panel.Controls.Add(new Label
+        {
+            Text = title,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(30, 64, 175),
+            Margin = new Padding(0, 0, 0, 5)
+        });
+        return panel;
+    }
+
+    private static FlowLayoutPanel MakeLabeledRow(string labelText, Control ctrl, Control? suffix = null)
+    {
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = false,
+            Margin = new Padding(0, 2, 0, 2)
+        };
+        row.Controls.Add(new Label
+        {
+            Text = labelText,
+            Width = 86,
+            Height = 26,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(71, 85, 105),
+            Margin = Padding.Empty
+        });
+        ctrl.Margin = new Padding(0, 1, 6, 0);
+        row.Controls.Add(ctrl);
+        if (suffix is not null)
+        {
+            suffix.Margin = new Padding(0, 2, 0, 0);
+            row.Controls.Add(suffix);
+        }
+        return row;
+    }
+
+    private static Label MakeUnit(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        ForeColor = Color.FromArgb(100, 116, 139),
+        Padding = new Padding(0, 4, 0, 0)
+    };
+
+    private static void ConfigureDecimalBox(NumericUpDown num, decimal min, decimal max, decimal inc, int width)
+    {
+        num.DecimalPlaces = 2;
+        num.Minimum = min;
+        num.Maximum = max;
+        num.Increment = inc;
+        num.Width = width;
+    }
+
+    private static void ConfigureEqTrackBar(TrackBar trk)
+    {
+        trk.Minimum = -12;
+        trk.Maximum = 12;
+        trk.Value = 0;
+        trk.TickStyle = TickStyle.None;
+        trk.Width = 115;
+        trk.Height = 26;
+    }
+
+    private static void StylePrimaryButton(Button btn, string text, int width, int height = 30)
+    {
+        btn.Text = text;
+        btn.Width = width;
+        btn.Height = height;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderSize = 0;
+        btn.BackColor = Color.FromArgb(37, 99, 235);
+        btn.ForeColor = Color.White;
+        btn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        btn.Cursor = Cursors.Hand;
+        btn.Margin = new Padding(0, 0, 6, 0);
+    }
+
+    private static void StyleAccentButton(Button btn, string text, int width, int height = 30)
+    {
+        btn.Text = text;
+        btn.Width = width;
+        btn.Height = height;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderSize = 0;
+        btn.BackColor = Color.FromArgb(124, 58, 237);
+        btn.ForeColor = Color.White;
+        btn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        btn.Cursor = Cursors.Hand;
+        btn.Margin = new Padding(0, 0, 6, 0);
+    }
+
+    private static void StyleSecondaryButton(Button btn, string text, int width, int height = 30)
+    {
+        btn.Text = text;
+        btn.Width = width;
+        btn.Height = height;
+        btn.FlatStyle = FlatStyle.Flat;
+        btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+        btn.FlatAppearance.BorderSize = 1;
+        btn.BackColor = Color.White;
+        btn.ForeColor = Color.FromArgb(30, 41, 59);
+        btn.Cursor = Cursors.Hand;
+        btn.Margin = new Padding(0, 0, 6, 0);
+    }
+
+    private void WireEvents()
+    {
+        _btnAddTrack.Click += async (_, _) => await OnAddTrackDialogAsync();
+        _btnLoadVideo.Click += async (_, _) => await OnLoadVideoDialogAsync();
+        _btnRemoveVideo.Click += (_, _) => OnRemoveVideo();
+        _btnOpenProject.Click += async (_, _) => await OnOpenProjectAsync();
+        _btnSaveProject.Click += (_, _) => OnSaveProject();
+        _btnUndo.Click += (_, _) => PerformUndo();
+        _btnToggleInspector.Click += (_, _) => ToggleInspector();
+        _btnJumpStart.Click += (_, _) => SeekTo(0);
+        _btnPlayPause.Click += async (_, _) => await OnPlayPauseAsync();
+        _btnStop.Click += (_, _) => StopPlayback();
+        _btnZoomOut.Click += (_, _) => _timeline.PixelsPerSecond /= 1.3;
+        _btnZoomIn.Click += (_, _) => _timeline.PixelsPerSecond *= 1.3;
+        _btnBounce.Click += async (_, _) => await OnBounceAsync();
+
+        _trkMasterVol.ValueChanged += (_, _) =>
+        {
+            _project.MasterVolume = _trkMasterVol.Value / 100.0;
+            _lblMasterVol.Text = $"{_trkMasterVol.Value}%";
+            MarkDirty();
+        };
+
+        _cmbFormat.SelectedIndexChanged += (_, _) =>
+        {
+            if (_cmbFormat.SelectedItem is string fmt)
+            {
+                _project.ExportFormat = fmt;
+                _isDirty = true;
+                UpdateTitle();
+            }
+        };
+
+        // Timeline events
+        _timeline.SelectedTrackChanged += _ => UpdateSelectedTrackControls();
+        _timeline.EditStarting += PushUndoSnapshot;
+        _timeline.TrackModified += () =>
+        {
+            MarkDirty();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+        };
+        _timeline.TrackRemoveRequested += id => RemoveTrack(id);
+        _timeline.VideoRemoveRequested += OnRemoveVideo;
+        _timeline.VideoTrimChanged += () =>
+        {
+            SyncVideoTrimControls();
+            SyncVideoTrimToLinkedAudioTrack();
+            MarkDirty();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            if (!_isPlaying || _isPaused)
+                _ = RequestSeekFrameAsync(_timeline.PlayheadSeconds);
+        };
+        _timeline.PlayheadSeeked += sec => OnPlayheadSeeked(sec);
+
+        _numVideoTrimStart.ValueChanged += (_, _) =>
+        {
+            if (_isUpdatingControls || !_project.HasReferenceVideo) return;
+            _project.ReferenceVideoTrimStartSeconds = Math.Clamp((double)_numVideoTrimStart.Value, 0.0, Math.Max(0.0, _project.ReferenceVideoDuration - 0.1));
+            SyncVideoTrimToLinkedAudioTrack();
+            _timeline.RefreshTimeline();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            MarkDirty();
+            if (_isPlaying && !_isPaused)
+                StartVideoStream(_timeline.PlayheadSeconds);
+            else
+                _ = RequestSeekFrameAsync(_timeline.PlayheadSeconds);
+        };
+        _btnResetVideoTrim.Click += (_, _) =>
+        {
+            if (!_project.HasReferenceVideo) return;
+            _numVideoTrimStart.Value = 0;
+        };
+
+        // Inspector events
+        _numOffset.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.OffsetSeconds = (double)_numOffset.Value);
+        _numTrimStart.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.TrimStartSeconds = (double)_numTrimStart.Value);
+        _numTrimEnd.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.TrimEndSeconds = (double)_numTrimEnd.Value);
+        _btnResetTrim.Click += (_, _) =>
+        {
+            PushUndoSnapshot();
+            ApplyInspectorToTrack(t =>
+            {
+                t.TrimStartSeconds = 0;
+                t.TrimEndSeconds = t.SourceDuration;
+            });
+        };
+
+        _trkVol.ValueChanged += (_, _) =>
+        {
+            _lblVolVal.Text = $"{_trkVol.Value}%";
+            ApplyInspectorToTrack(t => t.Volume = _trkVol.Value / 100.0);
+        };
+        _numFadeIn.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.FadeInSeconds = (double)_numFadeIn.Value);
+        _numFadeOut.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.FadeOutSeconds = (double)_numFadeOut.Value);
+
+        _cmbEqPreset.SelectedIndexChanged += (_, _) =>
+        {
+            if (_isUpdatingControls) return;
+            (int b1, int b2, int b3, int b4, int b5) = _cmbEqPreset.SelectedIndex switch
+            {
+                1 => (6, 4, 0, -1, -2),   // 저음 강화
+                2 => (-2, 0, 5, 3, 1),    // 보컬 강조
+                3 => (-2, -1, 1, 4, 6),   // 고음 선명
+                4 => (5, 2, -2, 3, 5),    // V자 (신나게)
+                _ => (0, 0, 0, 0, 0)      // 기본
+            };
+            _isUpdatingControls = true;
+            _trkEq1.Value = b1;
+            _trkEq2.Value = b2;
+            _trkEq3.Value = b3;
+            _trkEq4.Value = b4;
+            _trkEq5.Value = b5;
+            _isUpdatingControls = false;
+            ApplyEqFromSliders();
+        };
+
+        _trkEq1.ValueChanged += (_, _) => ApplyEqFromSliders();
+        _trkEq2.ValueChanged += (_, _) => ApplyEqFromSliders();
+        _trkEq3.ValueChanged += (_, _) => ApplyEqFromSliders();
+        _trkEq4.ValueChanged += (_, _) => ApplyEqFromSliders();
+        _trkEq5.ValueChanged += (_, _) => ApplyEqFromSliders();
+        _btnResetEq.Click += (_, _) =>
+        {
+            PushUndoSnapshot();
+            _isUpdatingControls = true;
+            _cmbEqPreset.SelectedIndex = 0;
+            _trkEq1.Value = 0;
+            _trkEq2.Value = 0;
+            _trkEq3.Value = 0;
+            _trkEq4.Value = 0;
+            _trkEq5.Value = 0;
+            _isUpdatingControls = false;
+            ApplyEqFromSliders();
+        };
+
+        // Drag & drop on form & timeline
+        DragEnter += OnFileDragEnter;
+        DragDrop += async (_, e) => await OnFileDragDropAsync(e);
+        _timeline.DragEnter += OnFileDragEnter;
+        _timeline.DragDrop += async (_, e) => await OnFileDragDropAsync(e);
+
+        _playTimer.Tick += (_, _) => OnPlayTimerTick();
+
+        KeyDown += async (_, e) =>
+        {
+            if (e.Control && e.KeyCode == Keys.Z && ActiveControl is not TextBox)
+            {
+                e.SuppressKeyPress = true;
+                PerformUndo();
+                return;
+            }
+            if (e.KeyCode == Keys.Space && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
+            {
+                e.SuppressKeyPress = true;
+                await OnPlayPauseAsync();
+            }
+        };
+
+        FormClosing += OnFormClosingHandler;
+    }
+
+    private void OnFileDragEnter(object? sender, DragEventArgs e)
+    {
+        if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
+            e.Effect = DragDropEffects.Copy;
+        else
+            e.Effect = DragDropEffects.None;
+    }
+
+    private async Task OnFileDragDropAsync(DragEventArgs e)
+    {
+        if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+            await AddFilesAsync(files);
+    }
+
+    private async Task OnAddTrackDialogAsync()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "트랙에 추가할 음악 파일 선택",
+            Multiselect = true,
+            Filter =
+                "사운드 파일|*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
+                "모든 파일 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+            await AddFilesAsync(dlg.FileNames);
+    }
+
+    private async Task OnLoadVideoDialogAsync()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "싱크 확인용 참조 동영상 선택 (재생 전용)",
+            Filter =
+                "동영상 파일|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.wmv;*.m4v;*.flv;*.mpg;*.mpeg;*.ts|" +
+                "모든 파일 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+            await LoadReferenceVideoAsync(dlg.FileName);
+    }
+
+    private async Task AddFilesAsync(IEnumerable<string> paths)
+    {
+        int addedAudio = 0;
+        foreach (string path in paths)
+        {
+            if (!File.Exists(path)) continue;
+
+            string ext = Path.GetExtension(path);
+            if (VideoExtensions.Contains(ext))
+            {
+                await LoadReferenceVideoAsync(path);
+                continue;
+            }
+
+            if (string.Equals(ext, AudioProjectStore.FileExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                await LoadProjectFromFileAsync(path);
+                continue;
+            }
+
+            var (type, _) = MediaDetector.Detect(path);
+            if (type != MediaType.Audio) continue;
+
+            _lblStatus.Text = $"불러오는 중... {Path.GetFileName(path)}";
+            double duration = await AudioEditorService.ProbeDurationAsync(path);
+            float[] peaks = await AudioEditorService.ExtractWaveformPeaksAsync(path, 260);
+
+            var track = new AudioTrack
+            {
+                FilePath = path,
+                DisplayName = Path.GetFileName(path),
+                SourceDuration = duration > 0 ? duration : 1.0,
+                TrimStartSeconds = 0,
+                TrimEndSeconds = duration > 0 ? duration : 1.0,
+                OffsetSeconds = 0,
+                Volume = 1.0,
+                WaveformPeaks = peaks
+            };
+            _project.Tracks.Add(track);
+            _timeline.SelectedTrackId = track.Id;
+            addedAudio++;
+        }
+
+        if (addedAudio > 0)
+        {
+            MarkDirty();
+            _timeline.RefreshTimeline();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            _lblStatus.Text = $"{addedAudio}개 트랙 추가됨 · 총 {_project.Tracks.Count}트랙";
+        }
+    }
+
+    private async Task LoadReferenceVideoAsync(string videoPath)
+    {
+        StopPlayback();
+        _lblStatus.Text = $"동영상 분석 중... {Path.GetFileName(videoPath)}";
+        double duration = await AudioEditorService.ProbeDurationAsync(videoPath);
+
+        _project.ReferenceVideoPath = videoPath;
+        _project.ReferenceVideoDuration = duration > 0 ? duration : 10.0;
+        _project.ReferenceVideoTrimStartSeconds = 0.0;
+        _lblVideoName.Text = Path.GetFileName(videoPath);
+
+        // Remove any previous reference video audio track before linking the new one
+        _project.Tracks.RemoveAll(t => t.IsFromReferenceVideo);
+
+        bool hasAudio = await AudioEditorService.HasAudioStreamAsync(videoPath);
+        if (hasAudio)
+        {
+            float[] peaks = await AudioEditorService.ExtractWaveformPeaksAsync(videoPath, 260);
+            var videoAudioTrack = new AudioTrack
+            {
+                FilePath = videoPath,
+                DisplayName = $"🎬 {Path.GetFileName(videoPath)} (오디오)",
+                SourceDuration = _project.ReferenceVideoDuration,
+                TrimStartSeconds = 0,
+                TrimEndSeconds = _project.ReferenceVideoDuration,
+                OffsetSeconds = 0,
+                Volume = 1.0,
+                IsFromReferenceVideo = true,
+                WaveformPeaks = peaks
+            };
+            _project.Tracks.Insert(0, videoAudioTrack);
+            _timeline.SelectedTrackId = videoAudioTrack.Id;
+        }
+
+        SyncVideoTrimControls();
+        UpdateVideoPanelVisibility();
+        _timeline.RefreshTimeline();
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+        MarkDirty();
+
+        await RequestSeekFrameAsync(_timeline.PlayheadSeconds);
+        LoadVideoThumbnailsInBackground(videoPath, _project.ReferenceVideoDuration);
+        _lblStatus.Text = hasAudio
+            ? $"참조 동영상 + 오디오 트랙 로드 완료 · {Path.GetFileName(videoPath)} ({AudioEditorService.FormatTime(_project.ReferenceVideoDuration)})"
+            : $"참조 동영상 로드 완료 (오디오 없음) · {Path.GetFileName(videoPath)} ({AudioEditorService.FormatTime(_project.ReferenceVideoDuration)})";
+    }
+
+    private void LoadVideoThumbnailsInBackground(string videoPath, double duration)
+    {
+        _thumbCts?.Cancel();
+        _thumbCts?.Dispose();
+        _thumbCts = new CancellationTokenSource();
+        CancellationToken token = _thumbCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            var thumbs = await VideoPreviewService.ExtractTimelineThumbnailsAsync(videoPath, duration, 32, 44, token);
+            if (token.IsCancellationRequested || IsDisposed)
+            {
+                foreach (var b in thumbs) b.Dispose();
+                return;
+            }
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (token.IsCancellationRequested || IsDisposed)
+                    {
+                        foreach (var b in thumbs) b.Dispose();
+                        return;
+                    }
+                    _timeline.SetVideoThumbnails(thumbs);
+                });
+            }
+            catch
+            {
+                foreach (var b in thumbs) b.Dispose();
+            }
+        }, token);
+    }
+
+    private void SyncVideoTrimToLinkedAudioTrack()
+    {
+        AudioTrack? linked = _project.Tracks.FirstOrDefault(t => t.IsFromReferenceVideo);
+        if (linked is null) return;
+        linked.TrimStartSeconds = Math.Clamp(_project.ReferenceVideoTrimStartSeconds, 0.0, Math.Max(0.0, linked.SourceDuration - 0.1));
+        linked.OffsetSeconds = 0.0;
+        linked.NormalizeRanges();
+    }
+
+    private void OnRemoveVideo()
+    {
+        _thumbCts?.Cancel();
+        StopVideoStream();
+        _timeline.ClearVideoThumbnails();
+        _project.Tracks.RemoveAll(t => t.IsFromReferenceVideo);
+        if (_timeline.SelectedTrackId is Guid sid && !_project.Tracks.Any(t => t.Id == sid))
+            _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
+        _project.ReferenceVideoPath = null;
+        _project.ReferenceVideoRelativePath = null;
+        _project.ReferenceVideoDuration = 0;
+        _project.ReferenceVideoTrimStartSeconds = 0;
+        SyncVideoTrimControls();
+        SetPreviewImage(null);
+        UpdateVideoPanelVisibility();
+        _timeline.RefreshTimeline();
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+        MarkDirty();
+        _lblStatus.Text = "참조 동영상을 제거했습니다.";
+    }
+
+    private void SyncVideoTrimControls()
+    {
+        _isUpdatingControls = true;
+        decimal maxTrim = (decimal)Math.Max(0.0, _project.ReferenceVideoDuration - 0.1);
+        _numVideoTrimStart.Maximum = Math.Max(0.1m, maxTrim);
+        _numVideoTrimStart.Value = (decimal)Math.Clamp(_project.ReferenceVideoTrimStartSeconds, 0.0, (double)_numVideoTrimStart.Maximum);
+        _numVideoTrimStart.Enabled = _project.HasReferenceVideo;
+        _btnResetVideoTrim.Enabled = _project.HasReferenceVideo;
+        _isUpdatingControls = false;
+    }
+
+    private void UpdateVideoPanelVisibility()
+    {
+        bool hasVideo = _project.HasReferenceVideo;
+        _splitMain.Panel2Collapsed = !hasVideo;
+        if (!hasVideo) return;
+
+        int totalW = _splitMain.Width;
+        int minP1 = Math.Min(420, Math.Max(0, totalW / 3));
+        int minP2 = Math.Min(240, Math.Max(0, totalW / 4));
+        int maxDist = totalW - minP2 - _splitMain.SplitterWidth;
+        if (totalW <= _splitMain.SplitterWidth || maxDist <= minP1)
+            return;
+
+        _splitMain.Panel1MinSize = 0;
+        _splitMain.Panel2MinSize = 0;
+        int targetPanel2 = Math.Clamp(360, minP2, totalW / 2);
+        int desired = Math.Clamp(totalW - targetPanel2 - _splitMain.SplitterWidth, minP1, maxDist);
+        _splitMain.SplitterDistance = desired;
+        _splitMain.Panel1MinSize = minP1;
+        _splitMain.Panel2MinSize = minP2;
+    }
+
+    private AudioTrack? GetSelectedTrack() =>
+        _timeline.SelectedTrackId is Guid id ? _project.Tracks.FirstOrDefault(t => t.Id == id) : null;
+
+    private void UpdateSelectedTrackControls()
+    {
+        if (!_isInspectorExpanded) return;
+
+        AudioTrack? track = GetSelectedTrack();
+        bool enabled = track is not null && !track.IsMissingFile;
+
+        _isUpdatingControls = true;
+        _numOffset.Enabled = enabled;
+        _numTrimStart.Enabled = enabled;
+        _numTrimEnd.Enabled = enabled;
+        _btnResetTrim.Enabled = enabled;
+        _trkVol.Enabled = enabled;
+        _numFadeIn.Enabled = enabled;
+        _numFadeOut.Enabled = enabled;
+        _cmbEqPreset.Enabled = enabled;
+        _trkEq1.Enabled = enabled;
+        _trkEq2.Enabled = enabled;
+        _trkEq3.Enabled = enabled;
+        _trkEq4.Enabled = enabled;
+        _trkEq5.Enabled = enabled;
+        _btnResetEq.Enabled = enabled;
+
+        if (track is null)
+        {
+            _lblSelectedTrack.Text = "편집할 트랙을 선택하세요";
+            _numOffset.Value = 0;
+            _numTrimStart.Value = 0;
+            _numTrimEnd.Value = 0;
+            _trkVol.Value = 100;
+            _lblVolVal.Text = "100%";
+            _numFadeIn.Value = 0;
+            _numFadeOut.Value = 0;
+            _trkEq1.Value = 0; _lblEq1.Text = "0 dB";
+            _trkEq2.Value = 0; _lblEq2.Text = "0 dB";
+            _trkEq3.Value = 0; _lblEq3.Text = "0 dB";
+            _trkEq4.Value = 0; _lblEq4.Text = "0 dB";
+            _trkEq5.Value = 0; _lblEq5.Text = "0 dB";
+        }
+        else
+        {
+            track.NormalizeRanges();
+            decimal maxDur = (decimal)Math.Max(0.1, track.SourceDuration);
+            _lblSelectedTrack.Text =
+                $"선택됨: {track.DisplayName}  (원본 {AudioEditorService.FormatTime(track.SourceDuration)} · 편집 길이 {AudioEditorService.FormatTime(track.ClipDuration)})";
+
+            _numOffset.Value = (decimal)Math.Clamp(track.OffsetSeconds, 0, (double)_numOffset.Maximum);
+            _numTrimStart.Maximum = maxDur;
+            _numTrimEnd.Maximum = maxDur;
+            _numTrimStart.Value = (decimal)Math.Clamp(track.TrimStartSeconds, 0, (double)maxDur);
+            _numTrimEnd.Value = (decimal)Math.Clamp(track.TrimEndSeconds, 0, (double)maxDur);
+
+            int volPct = (int)Math.Round(track.Volume * 100);
+            _trkVol.Value = Math.Clamp(volPct, _trkVol.Minimum, _trkVol.Maximum);
+            _lblVolVal.Text = $"{_trkVol.Value}%";
+
+            _numFadeIn.Maximum = maxDur;
+            _numFadeOut.Maximum = maxDur;
+            _numFadeIn.Value = (decimal)Math.Clamp(track.FadeInSeconds, 0, (double)maxDur);
+            _numFadeOut.Value = (decimal)Math.Clamp(track.FadeOutSeconds, 0, (double)maxDur);
+
+            _trkEq1.Value = (int)Math.Round(track.EqBand1Db);
+            _trkEq2.Value = (int)Math.Round(track.EqBand2Db);
+            _trkEq3.Value = (int)Math.Round(track.EqBand3Db);
+            _trkEq4.Value = (int)Math.Round(track.EqBand4Db);
+            _trkEq5.Value = (int)Math.Round(track.EqBand5Db);
+            _lblEq1.Text = FormatDb(_trkEq1.Value);
+            _lblEq2.Text = FormatDb(_trkEq2.Value);
+            _lblEq3.Text = FormatDb(_trkEq3.Value);
+            _lblEq4.Text = FormatDb(_trkEq4.Value);
+            _lblEq5.Text = FormatDb(_trkEq5.Value);
+        }
+
+        _isUpdatingControls = false;
+    }
+
+    private void ApplyInspectorToTrack(Action<AudioTrack> mutator)
+    {
+        if (_isUpdatingControls) return;
+        AudioTrack? track = GetSelectedTrack();
+        if (track is null) return;
+
+        mutator(track);
+        track.NormalizeRanges();
+        MarkDirty();
+        _timeline.RefreshTimeline();
+        UpdateTimeLabel();
+        _lblSelectedTrack.Text =
+            $"선택됨: {track.DisplayName}  (원본 {AudioEditorService.FormatTime(track.SourceDuration)} · 편집 길이 {AudioEditorService.FormatTime(track.ClipDuration)})";
+    }
+
+    private void ApplyEqFromSliders()
+    {
+        _lblEq1.Text = FormatDb(_trkEq1.Value);
+        _lblEq2.Text = FormatDb(_trkEq2.Value);
+        _lblEq3.Text = FormatDb(_trkEq3.Value);
+        _lblEq4.Text = FormatDb(_trkEq4.Value);
+        _lblEq5.Text = FormatDb(_trkEq5.Value);
+
+        ApplyInspectorToTrack(t =>
+        {
+            t.EqBand1Db = _trkEq1.Value;
+            t.EqBand2Db = _trkEq2.Value;
+            t.EqBand3Db = _trkEq3.Value;
+            t.EqBand4Db = _trkEq4.Value;
+            t.EqBand5Db = _trkEq5.Value;
+        });
+    }
+
+    private static string FormatDb(int db) => db > 0 ? $"+{db} dB" : $"{db} dB";
+
+    private void RemoveTrack(Guid id)
+    {
+        AudioTrack? target = _project.Tracks.FirstOrDefault(t => t.Id == id);
+        if (target is null) return;
+
+        PushUndoSnapshot();
+        _project.Tracks.Remove(target);
+        if (_timeline.SelectedTrackId == id)
+            _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
+
+        MarkDirty();
+        _timeline.RefreshTimeline();
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+    }
+
+    private void ToggleInspector()
+    {
+        _isInspectorExpanded = !_isInspectorExpanded;
+        _grpTrack.Visible = _isInspectorExpanded;
+        _btnToggleInspector.Text = _isInspectorExpanded
+            ? "▾ 선택 트랙 편집 닫기"
+            : "▸ 선택 트랙 편집 열기";
+        if (_isInspectorExpanded)
+            UpdateSelectedTrackControls();
+    }
+
+    private void PushUndoSnapshot()
+    {
+        foreach (AudioTrack t in _project.Tracks)
+        {
+            if (t.WaveformPeaks.Length > 0)
+                _waveformCache[t.Id] = t.WaveformPeaks;
+        }
+
+        string snapshot = JsonSerializer.Serialize(_project);
+        _undoStack.Add(snapshot);
+        while (_undoStack.Count > MaxUndoSteps)
+            _undoStack.RemoveAt(0);
+        UpdateUndoButtonState();
+    }
+
+    private void PerformUndo()
+    {
+        if (_undoStack.Count == 0) return;
+        string json = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+
+        try
+        {
+            AudioProject? restored = JsonSerializer.Deserialize<AudioProject>(json);
+            if (restored is null) return;
+
+            foreach (AudioTrack t in restored.Tracks)
+            {
+                if (_waveformCache.TryGetValue(t.Id, out float[]? cached))
+                    t.WaveformPeaks = cached;
+                t.NormalizeRanges();
+            }
+
+            _project = restored;
+            _timeline.Project = _project;
+            if (_timeline.SelectedTrackId is Guid sid && !_project.Tracks.Any(t => t.Id == sid))
+                _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
+
+            _isUpdatingControls = true;
+            _trkMasterVol.Value = Math.Clamp((int)Math.Round(_project.MasterVolume * 100), _trkMasterVol.Minimum, _trkMasterVol.Maximum);
+            _lblMasterVol.Text = $"{_trkMasterVol.Value}%";
+            if (_cmbFormat.Items.Contains(_project.ExportFormat))
+                _cmbFormat.SelectedItem = _project.ExportFormat;
+            _isUpdatingControls = false;
+
+            SyncVideoTrimControls();
+            UpdateVideoPanelVisibility();
+            _timeline.RefreshTimeline();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            MarkDirty();
+            UpdateUndoButtonState();
+            if (_project.HasReferenceVideo && (!_isPlaying || _isPaused))
+                _ = RequestSeekFrameAsync(_timeline.PlayheadSeconds);
+            _lblStatus.Text = $"실행 취소됨 (남은 횟수: {_undoStack.Count}/{MaxUndoSteps})";
+        }
+        catch { }
+    }
+
+    private void UpdateUndoButtonState()
+    {
+        _btnUndo.Enabled = _undoStack.Count > 0;
+        _toolTip.SetToolTip(_btnUndo, $"실행 취소 (Ctrl+Z) · {_undoStack.Count}/{MaxUndoSteps}");
+    }
+
+    private void MarkDirty()
+    {
+        _isDirty = true;
+        _previewDirty = true;
+        UpdateTitle();
+    }
+
+    private void UpdateTitle()
+    {
+        string name = string.IsNullOrWhiteSpace(_projectFilePath)
+            ? _project.Name
+            : Path.GetFileNameWithoutExtension(_projectFilePath);
+        string next = $"{name}{(_isDirty ? " *" : "")} - 오디오 멀티트랙 편집기";
+        if (Text != next)
+            Text = next;
+    }
+
+    private void UpdateTimeLabel()
+    {
+        string next = $"{AudioEditorService.FormatTime(_timeline.PlayheadSeconds)} / {AudioEditorService.FormatTime(_project.TotalDuration)}";
+        if (_lblTime.Text != next)
+            _lblTime.Text = next;
+    }
+
+    private async Task OnPlayPauseAsync()
+    {
+        if (_isRenderingPreview) return;
+
+        if (_isPlaying && !_isPaused)
+        {
+            // Pause
+            _isPaused = true;
+            _playTimer.Stop();
+            _player.Pause();
+            StopVideoStream();
+            _btnPlayPause.Text = "▶ 재생";
+            return;
+        }
+
+        if (_project.GetActiveTracks().Count == 0 && !_project.HasReferenceVideo)
+        {
+            _lblStatus.Text = "재생할 오디오 트랙 또는 참조 동영상이 없습니다.";
+            return;
+        }
+
+        double startAt = _timeline.PlayheadSeconds;
+        if (startAt >= _project.TotalDuration - 0.05 && _project.TotalDuration > 0.1)
+        {
+            startAt = 0;
+            _timeline.PlayheadSeconds = 0;
+        }
+
+        bool hasAudio = _project.GetActiveTracks().Count > 0;
+        if (hasAudio && (_previewDirty || !_player.IsOpen))
+        {
+            bool ok = await RenderPreviewWavAsync();
+            if (!ok) return;
+        }
+
+        _playStartTime = startAt;
+        _playWallClockStart = DateTime.UtcNow;
+        _isPlaying = true;
+        _isPaused = false;
+        _btnPlayPause.Text = "❚❚ 일시정지";
+
+        if (hasAudio && _player.IsOpen)
+            _player.PlayFrom(startAt);
+
+        StartVideoStream(startAt);
+        _playTimer.Start();
+    }
+
+    private async Task<bool> RenderPreviewWavAsync()
+    {
+        _isRenderingPreview = true;
+        _btnPlayPause.Enabled = false;
+        _lblStatus.Text = "미리듣기 믹싱 준비 중...";
+
+        try
+        {
+            _player.Close();
+            if (!string.IsNullOrEmpty(_previewWavPath))
+                try { File.Delete(_previewWavPath); } catch { }
+
+            _previewWavPath = Path.Combine(Path.GetTempPath(), $"mc_preview_{Guid.NewGuid():N}.wav");
+            var res = await AudioEditorService.BounceAsync(_project, _previewWavPath, "WAV");
+            if (!res.Success)
+            {
+                _lblStatus.Text = $"미리듣기 준비 실패: {res.ErrorMessage}";
+                return false;
+            }
+
+            if (!_player.Load(_previewWavPath))
+            {
+                _lblStatus.Text = "Windows 오디오 장치를 열 수 없습니다.";
+                return false;
+            }
+
+            _previewDirty = false;
+            _lblStatus.Text = "재생 준비 완료";
+            return true;
+        }
+        finally
+        {
+            _isRenderingPreview = false;
+            _btnPlayPause.Enabled = true;
+        }
+    }
+
+    private void StopPlayback()
+    {
+        _playTimer.Stop();
+        _isPlaying = false;
+        _isPaused = false;
+        _player.Stop();
+        StopVideoStream();
+        _timeline.PlayheadSeconds = 0;
+        _btnPlayPause.Text = "▶ 재생";
+        UpdateTimeLabel();
+        if (_project.HasReferenceVideo)
+            _ = RequestSeekFrameAsync(0);
+    }
+
+    private void SeekTo(double seconds)
+    {
+        seconds = Math.Clamp(seconds, 0, Math.Max(0, _project.TotalDuration));
+        _timeline.PlayheadSeconds = seconds;
+        UpdateTimeLabel();
+        OnPlayheadSeeked(seconds);
+    }
+
+    private void OnPlayheadSeeked(double seconds)
+    {
+        UpdateTimeLabel();
+        if (_isPlaying && !_isPaused)
+        {
+            _playStartTime = seconds;
+            _playWallClockStart = DateTime.UtcNow;
+            if (_player.IsOpen && _project.GetActiveTracks().Count > 0)
+                _player.PlayFrom(seconds);
+            StartVideoStream(seconds);
+        }
+        else if (_project.HasReferenceVideo)
+        {
+            _ = RequestSeekFrameAsync(seconds);
+        }
+    }
+
+    private void OnPlayTimerTick()
+    {
+        if (!_isPlaying || _isPaused) return;
+
+        double pos;
+        if (_player.IsOpen && _project.GetActiveTracks().Count > 0)
+        {
+            pos = _player.GetPositionSeconds();
+            string mode = _player.GetMode();
+            if (mode == "stopped" && pos >= Math.Max(0, _player.GetLengthSeconds() - 0.15) && !_project.HasReferenceVideo)
+            {
+                StopPlayback();
+                return;
+            }
+            if (mode == "stopped" && _project.HasReferenceVideo)
+                pos = _playStartTime + (DateTime.UtcNow - _playWallClockStart).TotalSeconds;
+        }
+        else
+        {
+            pos = _playStartTime + (DateTime.UtcNow - _playWallClockStart).TotalSeconds;
+        }
+
+        if (pos >= _project.TotalDuration && _project.TotalDuration > 0.1)
+        {
+            StopPlayback();
+            return;
+        }
+
+        _timeline.PlayheadSeconds = pos;
+        UpdateTimeLabel();
+    }
+
+    private void StartVideoStream(double startSeconds)
+    {
+        StopVideoStream();
+        if (!_project.HasReferenceVideo || string.IsNullOrEmpty(_project.ReferenceVideoPath))
+            return;
+
+        _videoCts = new CancellationTokenSource();
+        CancellationToken token = _videoCts.Token;
+        string path = _project.ReferenceVideoPath;
+        double videoPos = Math.Max(0.0, startSeconds + _project.ReferenceVideoTrimStartSeconds);
+
+        _ = Task.Run(async () =>
+        {
+            await VideoPreviewService.StreamFramesAsync(
+                path,
+                videoPos,
+                fps: 15,
+                maxWidth: 480,
+                bmp =>
+                {
+                    if (token.IsCancellationRequested || IsDisposed)
+                    {
+                        bmp.Dispose();
+                        return;
+                    }
+                    try
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (token.IsCancellationRequested || IsDisposed)
+                            {
+                                bmp.Dispose();
+                                return;
+                            }
+                            SetPreviewImage(bmp);
+                        });
+                    }
+                    catch
+                    {
+                        bmp.Dispose();
+                    }
+                },
+                token);
+        }, token);
+    }
+
+    private void StopVideoStream()
+    {
+        if (_videoCts is not null)
+        {
+            _videoCts.Cancel();
+            _videoCts.Dispose();
+            _videoCts = null;
+        }
+    }
+
+    private async Task RequestSeekFrameAsync(double seconds)
+    {
+        if (!_project.HasReferenceVideo || string.IsNullOrEmpty(_project.ReferenceVideoPath))
+            return;
+
+        _frameSeekCts?.Cancel();
+        _frameSeekCts?.Dispose();
+        _frameSeekCts = new CancellationTokenSource();
+        CancellationToken token = _frameSeekCts.Token;
+
+        // Short debounce so fast playhead scrubbing doesn't spawn dozens of ffmpeg processes
+        try
+        {
+            await Task.Delay(60, token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        string path = _project.ReferenceVideoPath;
+        double videoPos = Math.Max(0.0, seconds + _project.ReferenceVideoTrimStartSeconds);
+        Bitmap? bmp = await VideoPreviewService.ExtractFrameAsync(path, videoPos, 480, token);
+        if (bmp is null) return;
+        if (token.IsCancellationRequested || IsDisposed)
+        {
+            bmp.Dispose();
+            return;
+        }
+        SetPreviewImage(bmp);
+    }
+
+    private void SetPreviewImage(Image? next)
+    {
+        Image? old = _picVideo.Image;
+        _picVideo.Image = next;
+        old?.Dispose();
+    }
+
+    private void OnSaveProject()
+    {
+        if (string.IsNullOrWhiteSpace(_projectFilePath))
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Title = "오디오 프로젝트 저장",
+                Filter = $"MultiConverter 프로젝트 (*{AudioProjectStore.FileExtension})|*{AudioProjectStore.FileExtension}|JSON (*.json)|*.json",
+                DefaultExt = AudioProjectStore.FileExtension.TrimStart('.'),
+                FileName = $"{_project.Name}{AudioProjectStore.FileExtension}"
+            };
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            _projectFilePath = dlg.FileName;
+            _project.Name = Path.GetFileNameWithoutExtension(dlg.FileName);
+        }
+
+        try
+        {
+            AudioProjectStore.Save(_project, _projectFilePath);
+            _isDirty = false;
+            UpdateTitle();
+            _lblStatus.Text = $"프로젝트 저장 완료 · {Path.GetFileName(_projectFilePath)}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"프로젝트 저장 중 오류가 발생했습니다:\n{ex.Message}", "오류",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task OnOpenProjectAsync()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "오디오 프로젝트 열기",
+            Filter = $"MultiConverter 프로젝트 (*{AudioProjectStore.FileExtension})|*{AudioProjectStore.FileExtension}|JSON (*.json)|*.json"
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+            await LoadProjectFromFileAsync(dlg.FileName);
+    }
+
+    private async Task LoadProjectFromFileAsync(string path)
+    {
+        StopPlayback();
+        try
+        {
+            AudioProject loaded = AudioProjectStore.Load(path);
+            _project = loaded;
+            _projectFilePath = path;
+            _timeline.Project = _project;
+            _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
+            _previewDirty = true;
+            _isDirty = false;
+
+            _trkMasterVol.Value = Math.Clamp((int)Math.Round(_project.MasterVolume * 100), _trkMasterVol.Minimum, _trkMasterVol.Maximum);
+            _lblMasterVol.Text = $"{_trkMasterVol.Value}%";
+            if (_cmbFormat.Items.Contains(_project.ExportFormat))
+                _cmbFormat.SelectedItem = _project.ExportFormat;
+
+            UpdateVideoPanelVisibility();
+            if (_project.HasReferenceVideo)
+            {
+                _lblVideoName.Text = Path.GetFileName(_project.ReferenceVideoPath);
+                if (_project.ReferenceVideoDuration <= 0 && !string.IsNullOrEmpty(_project.ReferenceVideoPath))
+                    _project.ReferenceVideoDuration = await AudioEditorService.ProbeDurationAsync(_project.ReferenceVideoPath);
+                SyncVideoTrimControls();
+                await RequestSeekFrameAsync(0);
+                if (!string.IsNullOrEmpty(_project.ReferenceVideoPath))
+                    LoadVideoThumbnailsInBackground(_project.ReferenceVideoPath, _project.ReferenceVideoDuration);
+            }
+            else
+            {
+                _timeline.ClearVideoThumbnails();
+                SyncVideoTrimControls();
+                SetPreviewImage(null);
+            }
+
+            // Reload waveforms for existing audio tracks
+            foreach (AudioTrack track in _project.Tracks.Where(t => !t.IsMissingFile))
+            {
+                if (track.SourceDuration <= 0)
+                    track.SourceDuration = await AudioEditorService.ProbeDurationAsync(track.FilePath);
+                track.WaveformPeaks = await AudioEditorService.ExtractWaveformPeaksAsync(track.FilePath, 260);
+            }
+
+            _timeline.RefreshTimeline();
+            UpdateSelectedTrackControls();
+            UpdateTimeLabel();
+            UpdateTitle();
+
+            int missing = _project.Tracks.Count(t => t.IsMissingFile);
+            _lblStatus.Text = missing > 0
+                ? $"프로젝트 로드 완료 · 찾을 수 없는 파일 {missing}개 있음"
+                : $"프로젝트 로드 완료 · 트랙 {_project.Tracks.Count}개";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"프로젝트를 열 수 없습니다:\n{ex.Message}", "오류",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task OnBounceAsync()
+    {
+        if (_project.GetActiveTracks().Count == 0)
+        {
+            MessageBox.Show(this, "바운싱할 활성 오디오 트랙이 없습니다.", "알림",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string fmt = (_cmbFormat.SelectedItem as string ?? "MP3").Trim().ToUpperInvariant();
+        string ext = fmt.ToLowerInvariant();
+        string defaultName = string.IsNullOrWhiteSpace(_projectFilePath)
+            ? $"bounced_mix.{ext}"
+            : $"{Path.GetFileNameWithoutExtension(_projectFilePath)}_mix.{ext}";
+
+        using var dlg = new SaveFileDialog
+        {
+            Title = $"멀티트랙을 {fmt} 파일 하나로 바운싱",
+            Filter = $"{fmt} 파일 (*.{ext})|*.{ext}|모든 파일 (*.*)|*.*",
+            DefaultExt = ext,
+            FileName = defaultName,
+            OverwritePrompt = true
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        StopPlayback();
+        _btnBounce.Enabled = false;
+        _lblStatus.Text = $"바운싱 진행 중... ({fmt})";
+
+        _bounceCts = new CancellationTokenSource();
+        ConversionResult res = await AudioEditorService.BounceAsync(_project, dlg.FileName, fmt, _bounceCts.Token);
+        _bounceCts.Dispose();
+        _bounceCts = null;
+        _btnBounce.Enabled = true;
+
+        if (res.Success)
+        {
+            _lblStatus.Text = $"바운싱 완료 · {Path.GetFileName(dlg.FileName)}";
+            MessageBox.Show(this, $"바운싱이 완료되었습니다.\n{dlg.FileName}", "완료",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        else
+        {
+            _lblStatus.Text = $"바운싱 실패 · {res.ErrorMessage}";
+            MessageBox.Show(this, $"바운싱 중 오류가 발생했습니다:\n{res.ErrorMessage}", "오류",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void OnFormClosingHandler(object? sender, FormClosingEventArgs e)
+    {
+        if (_isDirty && (_project.Tracks.Count > 0 || _project.HasReferenceVideo))
+        {
+            DialogResult ans = MessageBox.Show(
+                this,
+                "저장하지 않은 변경 사항이 있습니다. 저장하시겠습니까?",
+                "오디오 편집기",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+            if (ans == DialogResult.Cancel)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (ans == DialogResult.Yes)
+            {
+                OnSaveProject();
+                if (_isDirty)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+            }
+        }
+
+        _playTimer.Stop();
+        _bounceCts?.Cancel();
+        _thumbCts?.Cancel();
+        StopVideoStream();
+        _frameSeekCts?.Cancel();
+        _player.Dispose();
+        SetPreviewImage(null);
+        if (!string.IsNullOrEmpty(_previewWavPath))
+            try { File.Delete(_previewWavPath); } catch { }
+    }
+}
