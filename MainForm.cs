@@ -193,11 +193,11 @@ public sealed class MainForm : Form
         _emptyOverlay.ForeColor = Color.FromArgb(100, 116, 139);
         _emptyOverlay.Font = new Font("Segoe UI", 10.5f, FontStyle.Regular);
         _emptyOverlay.Text =
-            "이미지, 사운드, PDF, HWPX 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
+            "이미지, 사운드, PDF, 문서(HWPX · HWP · DOCX) 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
             "• 이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO...) 포맷 변환 및 여러 장을 1개의 PDF로 병합\r\n" +
             "• PDF → 여러 장의 JPG / PNG / WEBP 이미지로 페이지별 변환\r\n" +
             "• 사운드(MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WMA...) 일괄 변환\r\n" +
-            "• 문서(HWPX) → HWP / DOCX 변환";
+            "• 문서(HWPX · HWP · DOCX) 상호 변환";
         _emptyOverlay.AllowDrop = true;
         gridHost.Controls.Add(_emptyOverlay);
         _emptyOverlay.BringToFront();
@@ -789,11 +789,11 @@ public sealed class MainForm : Form
             Title = "변환할 이미지, 사운드, PDF 또는 HWPX 파일 선택 (다중 선택 가능)",
             Multiselect = true,
             Filter =
-                "지원 파일 (이미지 · 사운드 · PDF · HWPX)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.pdf;*.hwpx;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
+                "지원 파일 (이미지 · 사운드 · PDF · 문서)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.pdf;*.hwpx;*.hwp;*.docx;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
                 "이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.psd|" +
-                "문서 파일 (PDF · HWPX)|*.pdf;*.hwpx|" +
+                "문서 파일 (PDF · HWPX · HWP · DOCX)|*.pdf;*.hwpx;*.hwp;*.docx|" +
                 "PDF 파일|*.pdf|" +
-                "HWPX 파일|*.hwpx|" +
+                "한글 / Word 문서|*.hwpx;*.hwp;*.docx|" +
                 "사운드 파일|*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif;*.amr;*.ac3|" +
                 "모든 파일 (*.*)|*.*"
         };

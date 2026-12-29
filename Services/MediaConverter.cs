@@ -94,7 +94,7 @@ public static class MediaConverter
 
         if (item.MediaType == MediaType.Document)
         {
-            return await DocumentConverter.ConvertHwpxAsync(item.FullPath, outPath, targetFmt, ct);
+            return await DocumentConverter.ConvertDocumentAsync(item.FullPath, item.SourceExtension, outPath, targetFmt, ct);
         }
 
         return new ConversionResult(false, null, "지원하지 않는 파일 형식입니다");

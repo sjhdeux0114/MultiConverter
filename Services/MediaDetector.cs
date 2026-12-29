@@ -34,8 +34,8 @@ public static class MediaDetector
         {
             if (ext == "PDF")
                 return (MediaType.Pdf, "PDF");
-            if (ext == "HWPX")
-                return (MediaType.Document, "HWPX");
+            if (ext is "HWPX" or "HWP" or "DOCX")
+                return (MediaType.Document, ext);
             if (ImageExtensions.Contains(ext))
                 return (MediaType.Image, ext == "JPEG" ? "JPG" : ext);
             if (AudioExtensions.Contains(ext))
@@ -52,7 +52,7 @@ public static class MediaDetector
             MediaType.Image => sourceExt is "JPG" or "JPEG" ? "PNG" : "JPG",
             MediaType.Audio => sourceExt == "MP3" ? "WAV" : "MP3",
             MediaType.Pdf => "JPG",
-            MediaType.Document => "HWP",
+            MediaType.Document => sourceExt == "HWP" ? "DOCX" : "HWP",
             _ => string.Empty
         };
     }

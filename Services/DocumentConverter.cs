@@ -42,31 +42,77 @@ public static partial class DocumentConverter
         }
     }
 
-    public static async Task<ConversionResult> ConvertHwpxAsync(
+    public static async Task<ConversionResult> ConvertDocumentAsync(
         string srcPath,
+        string sourceExtUpper,
         string outPath,
         string targetFmtUpper,
         CancellationToken ct)
     {
-        if (targetFmtUpper == "HWP")
+        if (string.Equals(sourceExtUpper, targetFmtUpper, StringComparison.OrdinalIgnoreCase))
         {
-            if (!HasHancomOffice())
-                return new ConversionResult(false, null, "HWP 변환에는 한컴오피스 한글이 필요합니다.");
-
-            return await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, outPath, "HWP"), ct);
+            File.Copy(srcPath, outPath, overwrite: true);
+            return new ConversionResult(true, outPath, null);
         }
 
-        if (targetFmtUpper == "DOCX")
+        // HWPX -> DOCX: built-in pure .NET converter (instant, zero COM popup)
+        if (sourceExtUpper == "HWPX" && targetFmtUpper == "DOCX")
         {
-            // Use the built-in pure .NET OWPML -> OOXML converter directly so conversion is
-            // instantaneous, never hangs on Hancom COM security dialogs, and works without Office.
             return await Task.Run(() => ConvertHwpxToDocxNative(srcPath, outPath), ct);
         }
 
-        return new ConversionResult(false, null, $"지원하지 않는 문서 출력 포맷: {targetFmtUpper}");
+        // All other conversions involving HWP/DOCX use Hancom Office COM when available
+        if (!HasHancomOffice())
+        {
+            return new ConversionResult(
+                false,
+                null,
+                $"{sourceExtUpper} → {targetFmtUpper} 변환에는 한컴오피스 한글이 필요합니다.");
+        }
+
+        // HWP -> DOCX: convert HWP -> temp HWPX via Hancom COM, then native HWPX -> DOCX for reliable output
+        if (sourceExtUpper == "HWP" && targetFmtUpper == "DOCX")
+        {
+            string tempHwpx = Path.Combine(Path.GetTempPath(), $"mc_tmp_{Guid.NewGuid():N}.hwpx");
+            try
+            {
+                ConversionResult hwpxRes = await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "HWP", tempHwpx, "HWPX"), ct);
+                if (!hwpxRes.Success || !File.Exists(tempHwpx) || new FileInfo(tempHwpx).Length == 0)
+                    return await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "HWP", outPath, "OOXML"), ct);
+
+                return await Task.Run(() => ConvertHwpxToDocxNative(tempHwpx, outPath), ct);
+            }
+            finally
+            {
+                TryDelete(tempHwpx);
+            }
+        }
+
+        string openFmt = sourceExtUpper switch
+        {
+            "HWPX" => "HWPX",
+            "HWP" => "HWP",
+            "DOCX" => "OOXML",
+            _ => sourceExtUpper
+        };
+        string saveFmt = targetFmtUpper switch
+        {
+            "HWPX" => "HWPX",
+            "HWP" => "HWP",
+            "DOCX" => "OOXML",
+            _ => targetFmtUpper
+        };
+
+        return await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, openFmt, outPath, saveFmt), ct);
     }
 
-    private static ConversionResult ConvertViaHancomCom(string srcPath, string outPath, string hwpFormat)
+    public static Task<ConversionResult> ConvertHwpxAsync(
+        string srcPath,
+        string outPath,
+        string targetFmtUpper,
+        CancellationToken ct) => ConvertDocumentAsync(srcPath, "HWPX", outPath, targetFmtUpper, ct);
+
+    private static ConversionResult ConvertViaHancomCom(string srcPath, string openFormat, string outPath, string saveFormat)
     {
         object? hwpObj = null;
         try
@@ -99,15 +145,20 @@ public static partial class DocumentConverter
             if (!string.IsNullOrEmpty(outDir))
                 Directory.CreateDirectory(outDir);
 
-            bool opened = hwp.Open(fullSrc, "HWPX", "forceopen:true");
+            bool opened = hwp.Open(fullSrc, openFormat, "forceopen:true");
+            if (!opened && openFormat == "OOXML")
+                opened = hwp.Open(fullSrc, "DOCX", "forceopen:true");
+            if (!opened)
+                opened = hwp.Open(fullSrc, "", "forceopen:true");
+
             if (!opened)
             {
                 try { hwp.Quit(); } catch { }
-                return new ConversionResult(false, null, "한글에서 HWPX 파일을 열지 못했습니다.");
+                return new ConversionResult(false, null, $"한글에서 {openFormat} 파일을 열지 못했습니다.");
             }
 
-            bool saved = hwp.SaveAs(fullOut, hwpFormat, "");
-            if (!saved && hwpFormat == "OOXML")
+            bool saved = hwp.SaveAs(fullOut, saveFormat, "");
+            if (!saved && saveFormat == "OOXML")
                 saved = hwp.SaveAs(fullOut, "DOCX", "");
 
             try { hwp.Clear(1); } catch { }
@@ -116,7 +167,7 @@ public static partial class DocumentConverter
             if (!saved || !File.Exists(fullOut) || new FileInfo(fullOut).Length == 0)
             {
                 TryDelete(fullOut);
-                return new ConversionResult(false, null, $"한글 {hwpFormat} 저장에 실패했습니다.");
+                return new ConversionResult(false, null, $"한글 {saveFormat} 저장에 실패했습니다.");
             }
 
             return new ConversionResult(true, fullOut, null);

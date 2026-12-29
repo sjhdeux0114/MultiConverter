@@ -36,7 +36,7 @@ public static class FormatCatalog
 
     public static readonly string[] DocumentOutputFormats =
     [
-        "HWP", "DOCX"
+        "HWP", "DOCX", "HWPX"
     ];
 
     public static string[] GetOutputFormats(MediaType type) => type switch
