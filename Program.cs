@@ -255,6 +255,17 @@ internal static class Program
                     hfs.ReadExactly(magic);
                 if (magic[0] != 0xD0 || magic[1] != 0xCF || magic[2] != 0x11 || magic[3] != 0xE0)
                     return 77;
+
+                // 14. Test pure .NET HWP -> HWPX -> DOCX roundtrip (zero hwp.exe usage)
+                string roundtripHwpx = Path.Combine(tempDir, "roundtrip.hwpx");
+                var toHwpxRes = NativeHwpReader.ConvertHwpToHwpxNative(realHwp, roundtripHwpx);
+                if (!toHwpxRes.Success || !File.Exists(roundtripHwpx) || new FileInfo(roundtripHwpx).Length == 0)
+                    return 78;
+
+                string roundtripDocx = Path.Combine(tempDir, "roundtrip.docx");
+                var toDocxRes = DocumentConverter.ConvertHwpxToDocxNative(roundtripHwpx, roundtripDocx);
+                if (!toDocxRes.Success || !File.Exists(roundtripDocx) || new FileInfo(roundtripDocx).Length == 0)
+                    return 79;
             }
 
             return 0;

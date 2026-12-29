@@ -19,7 +19,10 @@ public static partial class DocumentConverter
     [GeneratedRegex(@"^Contents/section(\d+)\.xml$", RegexOptions.IgnoreCase)]
     private static partial Regex SectionXmlRegex();
 
-    private sealed record CharStyle(bool Bold, bool Italic, bool Underline, int HalfPoints, string? ColorHex);
+    private sealed record CharStyle(bool Bold, bool Italic, bool Underline, bool Strikeout, int HalfPoints, string? ColorHex);
+    private sealed record ParaStyle(string? Alignment, int LineSpacingTwips, int SpaceBeforeTwips, int SpaceAfterTwips);
+    private sealed record BorderFillStyle(string? BorderColorHex, string? FillColorHex, bool HasBorder);
+    private sealed record SectionPageInfo(int WidthTwips, int HeightTwips, bool Landscape, int LeftTwips, int RightTwips, int TopTwips, int BottomTwips);
 
     private sealed class EmbeddedImageInfo
     {
@@ -29,18 +32,10 @@ public static partial class DocumentConverter
         public required byte[] Bytes { get; init; }
     }
 
-    public static bool HasHancomOffice()
-    {
-        try
-        {
-            using RegistryKey? key = Registry.ClassesRoot.OpenSubKey("HWPFrame.HwpObject");
-            return key is not null;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    /// <summary>
+    /// All document conversions (HWP, HWPX, DOCX) run 100% natively in .NET without Hancom Office / hwp.exe.
+    /// </summary>
+    public static bool HasHancomOffice() => false;
 
     public static async Task<ConversionResult> ConvertDocumentAsync(
         string srcPath,
@@ -55,48 +50,27 @@ public static partial class DocumentConverter
             return new ConversionResult(true, outPath, null);
         }
 
-        // HWPX -> DOCX: built-in pure .NET converter (instant, zero COM popup)
+        // HWPX -> DOCX
         if (sourceExtUpper == "HWPX" && targetFmtUpper == "DOCX")
-        {
             return await Task.Run(() => ConvertHwpxToDocxNative(srcPath, outPath), ct);
-        }
 
-        // HWPX -> HWP: built-in pure .NET HWP 5.0 writer (zero dependency on hwp.exe / no R6025 crash)
+        // HWPX -> HWP
         if (sourceExtUpper == "HWPX" && targetFmtUpper == "HWP")
-        {
             return await Task.Run(() => ConvertHwpxToHwpNative(srcPath, outPath), ct);
-        }
 
-        // DOCX -> HWP: prefer Hancom COM if available, otherwise fallback to built-in native HWP 5.0 writer
-        if (sourceExtUpper == "DOCX" && targetFmtUpper == "HWP")
-        {
-            if (HasHancomOffice())
-            {
-                ConversionResult comRes = await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "OOXML", outPath, "HWP"), ct);
-                if (comRes.Success && File.Exists(outPath) && new FileInfo(outPath).Length > 0)
-                    return comRes;
-            }
-            return await Task.Run(() => ConvertDocxToHwpNative(srcPath, outPath), ct);
-        }
+        // HWP -> HWPX
+        if (sourceExtUpper == "HWP" && targetFmtUpper == "HWPX")
+            return await Task.Run(() => NativeHwpReader.ConvertHwpToHwpxNative(srcPath, outPath), ct);
 
-        // All other conversions involving HWP input require Hancom Office COM
-        if (!HasHancomOffice())
-        {
-            return new ConversionResult(
-                false,
-                null,
-                $"{sourceExtUpper} → {targetFmtUpper} 변환에는 한컴오피스 한글이 필요합니다.");
-        }
-
-        // HWP -> DOCX: convert HWP -> temp HWPX via Hancom COM, then native HWPX -> DOCX for reliable output
+        // HWP -> DOCX (pure .NET pipeline: HWP -> temp HWPX -> DOCX)
         if (sourceExtUpper == "HWP" && targetFmtUpper == "DOCX")
         {
             string tempHwpx = Path.Combine(Path.GetTempPath(), $"mc_tmp_{Guid.NewGuid():N}.hwpx");
             try
             {
-                ConversionResult hwpxRes = await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "HWP", tempHwpx, "HWPX"), ct);
-                if (!hwpxRes.Success || !File.Exists(tempHwpx) || new FileInfo(tempHwpx).Length == 0)
-                    return await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "HWP", outPath, "OOXML"), ct);
+                ConversionResult hwpxRes = await Task.Run(() => NativeHwpReader.ConvertHwpToHwpxNative(srcPath, tempHwpx), ct);
+                if (!hwpxRes.Success)
+                    return hwpxRes;
 
                 return await Task.Run(() => ConvertHwpxToDocxNative(tempHwpx, outPath), ct);
             }
@@ -106,22 +80,29 @@ public static partial class DocumentConverter
             }
         }
 
-        string openFmt = sourceExtUpper switch
-        {
-            "HWPX" => "HWPX",
-            "HWP" => "HWP",
-            "DOCX" => "OOXML",
-            _ => sourceExtUpper
-        };
-        string saveFmt = targetFmtUpper switch
-        {
-            "HWPX" => "HWPX",
-            "HWP" => "HWP",
-            "DOCX" => "OOXML",
-            _ => targetFmtUpper
-        };
+        // DOCX -> HWP
+        if (sourceExtUpper == "DOCX" && targetFmtUpper == "HWP")
+            return await Task.Run(() => ConvertDocxToHwpNative(srcPath, outPath), ct);
 
-        return await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, openFmt, outPath, saveFmt), ct);
+        // DOCX -> HWPX (pure .NET pipeline: DOCX -> temp HWP -> HWPX)
+        if (sourceExtUpper == "DOCX" && targetFmtUpper == "HWPX")
+        {
+            string tempHwp = Path.Combine(Path.GetTempPath(), $"mc_tmp_{Guid.NewGuid():N}.hwp");
+            try
+            {
+                ConversionResult hwpRes = await Task.Run(() => ConvertDocxToHwpNative(srcPath, tempHwp), ct);
+                if (!hwpRes.Success)
+                    return hwpRes;
+
+                return await Task.Run(() => NativeHwpReader.ConvertHwpToHwpxNative(tempHwp, outPath), ct);
+            }
+            finally
+            {
+                TryDelete(tempHwp);
+            }
+        }
+
+        return new ConversionResult(false, null, $"지원하지 않는 문서 변환: {sourceExtUpper} → {targetFmtUpper}");
     }
 
     public static Task<ConversionResult> ConvertHwpxAsync(
@@ -215,32 +196,7 @@ public static partial class DocumentConverter
             if (!File.Exists(hwpxPath))
                 return new ConversionResult(false, null, "원본 HWPX 파일을 찾을 수 없습니다.");
 
-            var paragraphs = new List<string>();
-            using (var srcZip = ZipFile.OpenRead(hwpxPath))
-            {
-                var sections = srcZip.Entries
-                    .Select(e => (Entry: e, Match: SectionXmlRegex().Match(e.FullName.Replace('\\', '/'))))
-                    .Where(x => x.Match.Success)
-                    .OrderBy(x => int.Parse(x.Match.Groups[1].Value))
-                    .Select(x => x.Entry)
-                    .ToList();
-
-                if (sections.Count == 0)
-                    return new ConversionResult(false, null, "유효한 HWPX 섹션(section*.xml)을 찾을 수 없습니다.");
-
-                foreach (ZipArchiveEntry entry in sections)
-                {
-                    using Stream s = entry.Open();
-                    XDocument secDoc = XDocument.Load(s);
-                    XElement? root = secDoc.Root;
-                    if (root is null) continue;
-
-                    foreach (XElement p in root.Elements().Where(e => e.Name.LocalName == "p"))
-                        CollectHwpxParagraphText(p, paragraphs);
-                }
-            }
-
-            NativeHwpWriter.WriteHwp5FromParagraphs(hwpPath, paragraphs);
+            NativeHwpWriter.WriteHwp5FromHwpx(hwpxPath, hwpPath);
             return new ConversionResult(true, hwpPath, null);
         }
         catch (Exception ex)
@@ -357,6 +313,8 @@ public static partial class DocumentConverter
 
             var bodyElements = new List<XElement>();
             var charStyles = new Dictionary<string, CharStyle>(StringComparer.Ordinal);
+            var paraStyles = new Dictionary<string, ParaStyle>(StringComparer.Ordinal);
+            var borderFills = new Dictionary<string, BorderFillStyle>(StringComparer.Ordinal);
             var binItems = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // id -> zip entry path
             var embeddedImages = new Dictionary<string, EmbeddedImageInfo>(StringComparer.OrdinalIgnoreCase);
             int nextRelId = 2; // rId1 is styles.xml
@@ -364,10 +322,14 @@ public static partial class DocumentConverter
 
             using (var srcZip = ZipFile.OpenRead(hwpxPath))
             {
-                // 1. Parse character styles from Contents/header.xml
+                // 1. Parse character, paragraph, and border/fill styles from Contents/header.xml
                 ZipArchiveEntry? headerEntry = FindEntry(srcZip, "Contents/header.xml");
                 if (headerEntry is not null)
+                {
                     ParseCharStyles(headerEntry, charStyles);
+                    ParseParaStyles(headerEntry, paraStyles);
+                    ParseBorderFills(headerEntry, borderFills);
+                }
 
                 // 2. Map BinData manifest IDs from Contents/content.hpf (and fallback by filename stem)
                 ZipArchiveEntry? hpfEntry = FindEntry(srcZip, "Contents/content.hpf");
@@ -384,7 +346,7 @@ public static partial class DocumentConverter
                     }
                 }
 
-                // 3. Process section XML files in numeric order
+                // 3. Process section XML files in numeric order with per-section page geometry
                 var sections = srcZip.Entries
                     .Select(e => (Entry: e, Match: SectionXmlRegex().Match(e.FullName.Replace('\\', '/'))))
                     .Where(x => x.Match.Success)
@@ -395,19 +357,23 @@ public static partial class DocumentConverter
                 if (sections.Count == 0)
                     return new ConversionResult(false, null, "유효한 HWPX 섹션(section*.xml)을 찾을 수 없습니다.");
 
+                SectionPageInfo lastPageInfo = DefaultA4PageInfo();
                 for (int sIdx = 0; sIdx < sections.Count; sIdx++)
                 {
-                    if (sIdx > 0)
-                    {
-                        bodyElements.Add(new XElement(
-                            W + "p",
-                            new XElement(W + "r", new XElement(W + "br", new XAttribute(W + "type", "page")))));
-                    }
-
                     using Stream s = sections[sIdx].Open();
                     XDocument secDoc = XDocument.Load(s);
                     XElement? root = secDoc.Root;
                     if (root is null) continue;
+
+                    SectionPageInfo pageInfo = ExtractSectionPageInfo(root);
+                    if (sIdx > 0)
+                    {
+                        // Attach previous section's sectPr on a trailing paragraph to switch page size/orientation cleanly
+                        bodyElements.Add(new XElement(
+                            W + "p",
+                            new XElement(W + "pPr", BuildSectPr(lastPageInfo))));
+                    }
+                    lastPageInfo = pageInfo;
 
                     foreach (XElement p in root.Elements().Where(e => e.Name.LocalName == "p"))
                     {
@@ -415,6 +381,8 @@ public static partial class DocumentConverter
                             p,
                             bodyElements,
                             charStyles,
+                            paraStyles,
+                            borderFills,
                             srcZip,
                             binItems,
                             embeddedImages,
@@ -422,19 +390,12 @@ public static partial class DocumentConverter
                             ref nextDocPrId);
                     }
                 }
+
+                if (bodyElements.Count == 0)
+                    bodyElements.Add(new XElement(W + "p"));
+
+                bodyElements.Add(BuildSectPr(lastPageInfo));
             }
-
-            if (bodyElements.Count == 0)
-                bodyElements.Add(new XElement(W + "p"));
-
-            bodyElements.Add(new XElement(
-                W + "sectPr",
-                new XElement(W + "pgSz", new XAttribute(W + "w", "11906"), new XAttribute(W + "h", "16838")),
-                new XElement(W + "pgMar",
-                    new XAttribute(W + "top", "1440"),
-                    new XAttribute(W + "right", "1440"),
-                    new XAttribute(W + "bottom", "1440"),
-                    new XAttribute(W + "left", "1440"))));
 
             var documentXml = new XDocument(
                 new XDeclaration("1.0", "UTF-8", "yes"),
@@ -538,6 +499,50 @@ public static partial class DocumentConverter
     private static ZipArchiveEntry? FindEntry(ZipArchive zip, string path) =>
         zip.Entries.FirstOrDefault(e => string.Equals(e.FullName.Replace('\\', '/'), path, StringComparison.OrdinalIgnoreCase));
 
+    private static SectionPageInfo DefaultA4PageInfo() => new(11906, 16838, false, 1134, 1134, 1134, 1134);
+
+    private static int HwpUnitToTwips(long hwpUnit) => (int)Math.Clamp(Math.Round(hwpUnit / 5.0), 0, 50000);
+
+    private static SectionPageInfo ExtractSectionPageInfo(XElement secRoot)
+    {
+        XElement? pagePr = secRoot.Descendants().FirstOrDefault(e => e.Name.LocalName == "pagePr");
+        if (pagePr is null) return DefaultA4PageInfo();
+
+        long w = long.TryParse(pagePr.Attribute("width")?.Value, out long pw) && pw > 0 ? pw : 59528;
+        long h = long.TryParse(pagePr.Attribute("height")?.Value, out long ph) && ph > 0 ? ph : 84189;
+        bool landscape = string.Equals(pagePr.Attribute("landscape")?.Value, "NARROWLY", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(pagePr.Attribute("landscape")?.Value, "LANDSCAPE", StringComparison.OrdinalIgnoreCase);
+
+        if (landscape && w < h)
+            (w, h) = (h, w);
+
+        XElement? margin = pagePr.Elements().FirstOrDefault(e => e.Name.LocalName == "margin");
+        int left = margin is not null && long.TryParse(margin.Attribute("left")?.Value, out long ml) ? HwpUnitToTwips(ml) : 1134;
+        int right = margin is not null && long.TryParse(margin.Attribute("right")?.Value, out long mr) ? HwpUnitToTwips(mr) : 1134;
+        int top = margin is not null && long.TryParse(margin.Attribute("top")?.Value, out long mt) ? HwpUnitToTwips(mt) : 1134;
+        int bottom = margin is not null && long.TryParse(margin.Attribute("bottom")?.Value, out long mb) ? HwpUnitToTwips(mb) : 1134;
+
+        return new SectionPageInfo(HwpUnitToTwips(w), HwpUnitToTwips(h), landscape, left, right, top, bottom);
+    }
+
+    private static XElement BuildSectPr(SectionPageInfo info)
+    {
+        var pgSz = new XElement(W + "pgSz",
+            new XAttribute(W + "w", info.WidthTwips),
+            new XAttribute(W + "h", info.HeightTwips));
+        if (info.Landscape)
+            pgSz.SetAttributeValue(W + "orient", "landscape");
+
+        return new XElement(
+            W + "sectPr",
+            pgSz,
+            new XElement(W + "pgMar",
+                new XAttribute(W + "top", info.TopTwips),
+                new XAttribute(W + "right", info.RightTwips),
+                new XAttribute(W + "bottom", info.BottomTwips),
+                new XAttribute(W + "left", info.LeftTwips)));
+    }
+
     private static void ParseCharStyles(ZipArchiveEntry headerEntry, Dictionary<string, CharStyle> charStyles)
     {
         try
@@ -555,19 +560,93 @@ public static partial class DocumentConverter
                 bool italic = cp.Elements().Any(e => e.Name.LocalName == "italic");
                 XElement? ul = cp.Elements().FirstOrDefault(e => e.Name.LocalName == "underline");
                 bool underline = ul is not null && !string.Equals(ul.Attribute("type")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
+                XElement? so = cp.Elements().FirstOrDefault(e => e.Name.LocalName == "strikeout");
+                bool strikeout = so is not null && !string.Equals(so.Attribute("shape")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
 
-                string? color = cp.Attribute("textColor")?.Value;
-                if (!string.IsNullOrEmpty(color))
-                {
-                    color = color.TrimStart('#');
-                    if (color.Length != 6 || color.Equals("000000", StringComparison.OrdinalIgnoreCase))
-                        color = null;
-                }
-
-                charStyles[id] = new CharStyle(bold, italic, underline, halfPoints, color);
+                string? color = NormalizeHexColor(cp.Attribute("textColor")?.Value, ignoreBlack: true);
+                charStyles[id] = new CharStyle(bold, italic, underline, strikeout, halfPoints, color);
             }
         }
         catch { }
+    }
+
+    private static void ParseParaStyles(ZipArchiveEntry headerEntry, Dictionary<string, ParaStyle> paraStyles)
+    {
+        try
+        {
+            using Stream s = headerEntry.Open();
+            XDocument doc = XDocument.Load(s);
+            foreach (XElement pp in doc.Descendants().Where(e => e.Name.LocalName == "paraPr"))
+            {
+                string? id = pp.Attribute("id")?.Value;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                string? align = pp.Elements().FirstOrDefault(e => e.Name.LocalName == "align")?.Attribute("horizontal")?.Value?.ToUpperInvariant() switch
+                {
+                    "CENTER" => "center",
+                    "RIGHT" => "right",
+                    "JUSTIFY" => "both",
+                    "DISTRIBUTE" => "distribute",
+                    "LEFT" => "left",
+                    _ => null
+                };
+
+                int lineTwips = 240;
+                XElement? ls = pp.Descendants().FirstOrDefault(e => e.Name.LocalName == "lineSpacing");
+                if (ls is not null && int.TryParse(ls.Attribute("value")?.Value, out int lsv) && lsv > 0)
+                    lineTwips = Math.Clamp((int)Math.Round(lsv * 2.4), 180, 720);
+
+                int prevTwips = 0, nextTwips = 0;
+                XElement? mg = pp.Descendants().FirstOrDefault(e => e.Name.LocalName == "margin");
+                if (mg is not null)
+                {
+                    if (long.TryParse(mg.Elements().FirstOrDefault(e => e.Name.LocalName == "prev")?.Attribute("value")?.Value, out long pv))
+                        prevTwips = HwpUnitToTwips(pv);
+                    if (long.TryParse(mg.Elements().FirstOrDefault(e => e.Name.LocalName == "next")?.Attribute("value")?.Value, out long nv))
+                        nextTwips = HwpUnitToTwips(nv);
+                }
+
+                paraStyles[id] = new ParaStyle(align, lineTwips, prevTwips, nextTwips);
+            }
+        }
+        catch { }
+    }
+
+    private static void ParseBorderFills(ZipArchiveEntry headerEntry, Dictionary<string, BorderFillStyle> borderFills)
+    {
+        try
+        {
+            using Stream s = headerEntry.Open();
+            XDocument doc = XDocument.Load(s);
+            foreach (XElement bf in doc.Descendants().Where(e => e.Name.LocalName == "borderFill"))
+            {
+                string? id = bf.Attribute("id")?.Value;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                XElement? left = bf.Elements().FirstOrDefault(e => e.Name.LocalName == "leftBorder");
+                bool hasBorder = left is not null && !string.Equals(left.Attribute("type")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
+                string? borderColor = hasBorder ? NormalizeHexColor(left?.Attribute("color")?.Value, ignoreBlack: false) ?? "CCCCCC" : null;
+
+                XElement? winBrush = bf.Descendants().FirstOrDefault(e => e.Name.LocalName == "winBrush");
+                string? fillColor = NormalizeHexColor(winBrush?.Attribute("faceColor")?.Value, ignoreBlack: false);
+                if (string.Equals(fillColor, "FFFFFF", StringComparison.OrdinalIgnoreCase))
+                    fillColor = null;
+
+                borderFills[id] = new BorderFillStyle(borderColor, fillColor, hasBorder);
+            }
+        }
+        catch { }
+    }
+
+    private static string? NormalizeHexColor(string? raw, bool ignoreBlack)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || string.Equals(raw, "none", StringComparison.OrdinalIgnoreCase))
+            return null;
+        string clean = raw.Trim().TrimStart('#');
+        if (clean.Length == 8) clean = clean[2..]; // strip alpha prefix if #FFRRGGBB
+        if (clean.Length != 6) return null;
+        if (ignoreBlack && clean.Equals("000000", StringComparison.OrdinalIgnoreCase)) return null;
+        return clean.ToUpperInvariant();
     }
 
     private static void ParseManifestBinItems(ZipArchiveEntry hpfEntry, Dictionary<string, string> binItems)
@@ -591,6 +670,8 @@ public static partial class DocumentConverter
         XElement hwpxP,
         List<XElement> targetBody,
         Dictionary<string, CharStyle> charStyles,
+        Dictionary<string, ParaStyle> paraStyles,
+        Dictionary<string, BorderFillStyle> borderFills,
         ZipArchive srcZip,
         Dictionary<string, string> binItems,
         Dictionary<string, EmbeddedImageInfo> embeddedImages,
@@ -598,7 +679,10 @@ public static partial class DocumentConverter
         ref int nextDocPrId)
     {
         var runs = new List<XElement>();
-        var nestedTables = new List<XElement>();
+        var nestedElements = new List<XElement>();
+
+        string? paraStyleId = hwpxP.Attribute("paraPrIDRef")?.Value;
+        ParaStyle? pStyle = paraStyleId is not null && paraStyles.TryGetValue(paraStyleId, out ParaStyle? pst) ? pst : null;
 
         foreach (XElement run in hwpxP.Elements().Where(e => e.Name.LocalName == "run"))
         {
@@ -635,7 +719,18 @@ public static partial class DocumentConverter
                 }
                 else if (local == "tbl")
                 {
-                    nestedTables.Add(ConvertHwpxTable(child, charStyles, srcZip, binItems, embeddedImages, ref nextRelId, ref nextDocPrId));
+                    nestedElements.Add(ConvertHwpxTable(child, charStyles, paraStyles, borderFills, srcZip, binItems, embeddedImages, ref nextRelId, ref nextDocPrId));
+                    // Append table caption if present
+                    XElement? cap = child.Elements().FirstOrDefault(e => e.Name.LocalName == "caption");
+                    if (cap is not null)
+                    {
+                        XElement? subList = cap.Descendants().FirstOrDefault(e => e.Name.LocalName == "subList");
+                        if (subList is not null)
+                        {
+                            foreach (XElement cp in subList.Elements().Where(e => e.Name.LocalName == "p"))
+                                AppendHwpxParagraph(cp, nestedElements, charStyles, paraStyles, borderFills, srcZip, binItems, embeddedImages, ref nextRelId, ref nextDocPrId);
+                        }
+                    }
                 }
                 else if (local == "pic")
                 {
@@ -643,14 +738,89 @@ public static partial class DocumentConverter
                     if (drawingRun is not null)
                         runs.Add(drawingRun);
                 }
+                else if (local == "chart" || child.Attribute("chartIDRef") is not null)
+                {
+                    string? chartRef = child.Attribute("chartIDRef")?.Value;
+                    if (!string.IsNullOrEmpty(chartRef))
+                    {
+                        byte[]? pngBytes = HwpxGraphicRenderer.RenderChartToPng(srcZip, chartRef);
+                        if (pngBytes is not null)
+                        {
+                            runs.Add(BuildGeneratedPngRun(pngBytes, 4800000L, 2775000L, embeddedImages, ref nextRelId, ref nextDocPrId));
+                        }
+                    }
+                }
+                else if (local == "equation")
+                {
+                    string script = child.Elements().FirstOrDefault(e => e.Name.LocalName == "script")?.Value?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(script))
+                    {
+                        runs.Add(new XElement(W + "r",
+                            new XElement(W + "rPr", new XElement(W + "i")),
+                            new XElement(W + "t", script)));
+                    }
+                }
+                else if (local is "rect" or "ellipse" or "polygon" or "line" or "connectLine" or "arc" or "curve")
+                {
+                    byte[]? pngBytes = HwpxGraphicRenderer.RenderShapeToPng(child, out uint hw, out uint hh);
+                    if (pngBytes is not null)
+                    {
+                        long cx = Math.Min(5730000L, (long)hw * 127L);
+                        long cy = Math.Max(150000L, (long)hh * 127L);
+                        runs.Add(BuildGeneratedPngRun(pngBytes, cx, cy, embeddedImages, ref nextRelId, ref nextDocPrId));
+                    }
+                }
+                else if (local == "switch")
+                {
+                    XElement? chartEl = child.Descendants().FirstOrDefault(e => e.Attribute("chartIDRef") is not null);
+                    if (chartEl is not null)
+                    {
+                        string? chartRef = chartEl.Attribute("chartIDRef")?.Value;
+                        if (!string.IsNullOrEmpty(chartRef))
+                        {
+                            byte[]? pngBytes = HwpxGraphicRenderer.RenderChartToPng(srcZip, chartRef);
+                            if (pngBytes is not null)
+                                runs.Add(BuildGeneratedPngRun(pngBytes, 4800000L, 2775000L, embeddedImages, ref nextRelId, ref nextDocPrId));
+                        }
+                    }
+                }
             }
         }
 
-        if (runs.Count > 0 || nestedTables.Count == 0)
-            targetBody.Add(new XElement(W + "p", runs));
+        if (runs.Count > 0 || nestedElements.Count == 0)
+        {
+            var pEl = new XElement(W + "p");
+            XElement? pPr = BuildParagraphProperties(pStyle);
+            if (pPr is not null) pEl.Add(pPr);
+            pEl.Add(runs);
+            targetBody.Add(pEl);
+        }
 
-        foreach (XElement tbl in nestedTables)
-            targetBody.Add(tbl);
+        foreach (XElement el in nestedElements)
+            targetBody.Add(el);
+    }
+
+    private static XElement? BuildParagraphProperties(ParaStyle? style)
+    {
+        if (style is null) return null;
+        var props = new List<XElement>();
+        if (!string.IsNullOrEmpty(style.Alignment) && style.Alignment != "left")
+            props.Add(new XElement(W + "jc", new XAttribute(W + "val", style.Alignment)));
+
+        if (style.SpaceBeforeTwips > 0 || style.SpaceAfterTwips > 0 || style.LineSpacingTwips != 240)
+        {
+            var sp = new XElement(W + "spacing");
+            if (style.SpaceBeforeTwips > 0) sp.SetAttributeValue(W + "before", style.SpaceBeforeTwips);
+            if (style.SpaceAfterTwips > 0) sp.SetAttributeValue(W + "after", style.SpaceAfterTwips);
+            if (style.LineSpacingTwips != 240)
+            {
+                sp.SetAttributeValue(W + "line", style.LineSpacingTwips);
+                sp.SetAttributeValue(W + "lineRule", "auto");
+            }
+            props.Add(sp);
+        }
+
+        return props.Count > 0 ? new XElement(W + "pPr", props) : null;
     }
 
     private static XElement? BuildRunProperties(CharStyle? style)
@@ -660,6 +830,7 @@ public static partial class DocumentConverter
         if (style.Bold) props.Add(new XElement(W + "b"));
         if (style.Italic) props.Add(new XElement(W + "i"));
         if (style.Underline) props.Add(new XElement(W + "u", new XAttribute(W + "val", "single")));
+        if (style.Strikeout) props.Add(new XElement(W + "strike"));
         if (style.HalfPoints != 20 && style.HalfPoints != 22)
         {
             props.Add(new XElement(W + "sz", new XAttribute(W + "val", style.HalfPoints)));
@@ -669,6 +840,62 @@ public static partial class DocumentConverter
             props.Add(new XElement(W + "color", new XAttribute(W + "val", style.ColorHex)));
 
         return props.Count > 0 ? new XElement(W + "rPr", props) : null;
+    }
+
+    private static XElement BuildGeneratedPngRun(
+        byte[] pngBytes,
+        long cx,
+        long cy,
+        Dictionary<string, EmbeddedImageInfo> embeddedImages,
+        ref int nextRelId,
+        ref int nextDocPrId)
+    {
+        string key = $"__gen_{nextRelId}";
+        string relId = $"rId{nextRelId++}";
+        string mediaPath = $"word/media/image{nextRelId - 1}.png";
+        var info = new EmbeddedImageInfo
+        {
+            RelId = relId,
+            MediaPath = mediaPath,
+            Extension = "png",
+            Bytes = pngBytes
+        };
+        embeddedImages[key] = info;
+
+        int docPrId = nextDocPrId++;
+        var drawing = new XElement(
+            W + "drawing",
+            new XElement(
+                WP + "inline",
+                new XAttribute("distT", "0"),
+                new XAttribute("distB", "0"),
+                new XAttribute("distL", "0"),
+                new XAttribute("distR", "0"),
+                new XElement(WP + "extent", new XAttribute("cx", cx), new XAttribute("cy", cy)),
+                new XElement(WP + "docPr", new XAttribute("id", docPrId), new XAttribute("name", $"Graphic {docPrId}")),
+                new XElement(
+                    A + "graphic",
+                    new XElement(
+                        A + "graphicData",
+                        new XAttribute("uri", PIC.NamespaceName),
+                        new XElement(
+                            PIC + "pic",
+                            new XElement(
+                                PIC + "nvPicPr",
+                                new XElement(PIC + "cNvPr", new XAttribute("id", docPrId), new XAttribute("name", $"graphic{docPrId}.png")),
+                                new XElement(PIC + "cNvPicPr")),
+                            new XElement(
+                                PIC + "blipFill",
+                                new XElement(A + "blip", new XAttribute(R + "embed", info.RelId)),
+                                new XElement(A + "stretch", new XElement(A + "fillRect"))),
+                            new XElement(
+                                PIC + "spPr",
+                                new XElement(A + "xfrm",
+                                    new XElement(A + "off", new XAttribute("x", 0), new XAttribute("y", 0)),
+                                    new XElement(A + "ext", new XAttribute("cx", cx), new XAttribute("cy", cy))),
+                                new XElement(A + "prstGeom", new XAttribute("prst", "rect"), new XElement(A + "avLst"))))))));
+
+        return new XElement(W + "r", drawing);
     }
 
     private static XElement? TryBuildImageRun(
@@ -774,21 +1001,28 @@ public static partial class DocumentConverter
     private static XElement ConvertHwpxTable(
         XElement hwpxTbl,
         Dictionary<string, CharStyle> charStyles,
+        Dictionary<string, ParaStyle> paraStyles,
+        Dictionary<string, BorderFillStyle> borderFills,
         ZipArchive srcZip,
         Dictionary<string, string> binItems,
         Dictionary<string, EmbeddedImageInfo> embeddedImages,
         ref int nextRelId,
         ref int nextDocPrId)
     {
+        string? tblBfId = hwpxTbl.Attribute("borderFillIDRef")?.Value;
+        string tblBorderColor = tblBfId is not null && borderFills.TryGetValue(tblBfId, out BorderFillStyle? tbf) && !string.IsNullOrEmpty(tbf.BorderColorHex)
+            ? tbf.BorderColorHex
+            : "888888";
+
         var tblProps = new XElement(
             W + "tblPr",
             new XElement(W + "tblBorders",
-                new XElement(W + "top", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC")),
-                new XElement(W + "left", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC")),
-                new XElement(W + "bottom", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC")),
-                new XElement(W + "right", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC")),
-                new XElement(W + "insideH", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC")),
-                new XElement(W + "insideV", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", "CCCCCC"))));
+                new XElement(W + "top", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor)),
+                new XElement(W + "left", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor)),
+                new XElement(W + "bottom", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor)),
+                new XElement(W + "right", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor)),
+                new XElement(W + "insideH", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor)),
+                new XElement(W + "insideV", new XAttribute(W + "val", "single"), new XAttribute(W + "sz", "4"), new XAttribute(W + "color", tblBorderColor))));
 
         var wTbl = new XElement(W + "tbl", tblProps);
 
@@ -798,9 +1032,23 @@ public static partial class DocumentConverter
             foreach (XElement tc in tr.Elements().Where(e => e.Name.LocalName == "tc"))
             {
                 var tcProps = new XElement(W + "tcPr");
+
+                XElement? cellSz = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellSz");
+                if (cellSz is not null && long.TryParse(cellSz.Attribute("width")?.Value, out long cw) && cw > 0)
+                    tcProps.Add(new XElement(W + "tcW", new XAttribute(W + "w", HwpUnitToTwips(cw)), new XAttribute(W + "type", "dxa")));
+
                 XElement? spanEl = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellSpan");
                 if (spanEl is not null && int.TryParse(spanEl.Attribute("colSpan")?.Value, out int colSpan) && colSpan > 1)
                     tcProps.Add(new XElement(W + "gridSpan", new XAttribute(W + "val", colSpan)));
+
+                string? bfId = tc.Attribute("borderFillIDRef")?.Value;
+                if (bfId is not null && borderFills.TryGetValue(bfId, out BorderFillStyle? bf) && !string.IsNullOrEmpty(bf.FillColorHex))
+                {
+                    tcProps.Add(new XElement(W + "shd",
+                        new XAttribute(W + "val", "clear"),
+                        new XAttribute(W + "color", "auto"),
+                        new XAttribute(W + "fill", bf.FillColorHex)));
+                }
 
                 var cellBody = new List<XElement>();
                 XElement? subList = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "subList");
@@ -812,6 +1060,8 @@ public static partial class DocumentConverter
                             cellP,
                             cellBody,
                             charStyles,
+                            paraStyles,
+                            borderFills,
                             srcZip,
                             binItems,
                             embeddedImages,

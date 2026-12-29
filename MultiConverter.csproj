@@ -11,12 +11,16 @@
     <AssemblyName>MultiConverter</AssemblyName>
     <Product>MultiConverter</Product>
     <Description>Lightweight Native Windows Image &amp; Audio Batch Converter</Description>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="MultiConverter.Assets.app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HwpLibSharp" Version="1.1.11.2" />
   </ItemGroup>
 
 </Project>

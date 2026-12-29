@@ -12,11 +12,11 @@
   - 확장자뿐만 아니라 파일 헤더(매직 바이트)까지 검사해 파일 유형 자동 판별
   - 행별 개별 포맷 지정 및 상단 드롭다운으로 이미지/사운드 일괄 포맷 변경
   - **창 크기 · 위치 · 최대화 상태 자동 기억** (다음 실행 시 그대로 복원, 모니터 변경 시 안전 보정)
-- **문서 변환 (`HWPX` ↔ `HWP` ↔ `DOCX`)**
-  - **`HWPX` → `DOCX`**: 별도 오피스 없이 내장 순수 .NET OWPML → OOXML 변환기로 즉시 변환 (단락, 줄바꿈, 탭, 문자 서식, 표/`colSpan`, 삽입 이미지 보존)
-  - **`HWPX` → `HWP`**: 별도 한글 프로그램 없이 내장 순수 .NET HWP 5.0 작성기로 즉시 변환 (단락·표 텍스트 보존, 구버전 한글 `R6025` 크래시 없음)
-  - **`DOCX` → `HWP`**: 한컴오피스 한글 COM 우선 사용, 없거나 실패 시 내장 HWP 5.0 작성기로 자동 폴백
-  - **`HWP` → `DOCX` / `HWPX`**: 한컴오피스 한글 COM(`HWPFrame.HwpObject`) 사용
+- **문서 변환 (`HWPX` ↔ `HWP` ↔ `DOCX` — 100% 네이티브, `hwp.exe` 불필요)**
+  - **`HWPX` → `DOCX`**: 내장 순수 .NET OWPML → OOXML 변환기 (단락, 서식, 표/`colSpan`/배경색, 가로·세로 섹션, 삽입 이미지, 도형/차트 PNG 렌더링 보존)
+  - **`HWPX` → `HWP`**: 내장 순수 .NET HWP 5.0 작성기 (`HwpLibSharp`, 표·그림·도형·차트·폰트 속성·문단 정렬·멀티 섹션 가로/세로 방향 보존)
+  - **`HWP` → `HWPX` / `DOCX`**: 내장 순수 .NET HWP 5.0 리더 (`HwpLibSharp`, 단락·서식·표·이미지·가로/세로 섹션 보존)
+  - **`DOCX` → `HWP` / `HWPX`**: 내장 순수 .NET 변환 파이프라인 (한글 미설치 환경에서도 즉시 동작)
 - **오디오 멀티트랙 편집기 (모던 다크 스튜디오 UI)**
   - **구간 편집 & 멀티트랙 배치**: 타임라인 클립 드래그로 시작 위치 이동, 양끝 핸들로 자르기(Trim)
   - **곡선형 페이드 인/아웃 (`qsin`)**: `Ctrl` + 클립 왼쪽/오른쪽 끝 드래그로 부드러운 페이드 조절
@@ -43,7 +43,7 @@
 | :--- | :--- | :--- |
 | **이미지** | PNG, JPG/JPEG, WEBP, BMP, GIF, TIFF, ICO, HEIC/HEIF, AVIF, TGA, PSD, DDS, JP2, JXL, QOI 등 | `JPG`, `PNG`, `WEBP`, `BMP`, `GIF`, `TIFF`, `ICO`, `AVIF`, **`PDF` (여러 장 병합)** |
 | **PDF** | PDF | `JPG`, `PNG`, `WEBP` (페이지별 분할 출력) |
-| **문서** | HWPX, HWP, DOCX | `HWP`, `DOCX`, `HWPX` *(`HWPX → DOCX/HWP`는 한글 불필요, `HWP` 입력은 한컴오피스 필요)* |
+| **문서** | HWPX, HWP, DOCX | `HWP`, `DOCX`, `HWPX` *(전 방향 100% 네이티브, 한글 프로그램 불필요)* |
 | **사운드** | MP3, WAV, FLAC, OGG, M4A, AAC, WMA, OPUS, AIFF, AMR, AC3, MKA, APE 등 | `MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`, `WMA` |
 
 ---
@@ -54,13 +54,12 @@
 - **런타임 / SDK**: .NET 9.0 Desktop Runtime (소스 빌드 시 .NET 9.0 SDK 필요)
 - **FFmpeg** *(선택, 사운드 변환·오디오 편집기·WEBP/AVIF/HEIC 변환 시 필요)*:
   - `ffmpeg.exe`가 시스템 `PATH`에 등록되어 있거나 `MultiConverter.exe`와 같은 폴더에 있으면 자동으로 인식합니다.
-- **한컴오피스 한글** *(선택, `HWPX` → `HWP` 변환 시 필요)*
 
 ---
 
 ## 다운로드 및 설치
 
-- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.4.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
+- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.5.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
 
 ---
 
@@ -70,7 +69,7 @@
 ```bat
 build_installer.bat
 ```
-빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.4.0.exe`가 생성됩니다.
+빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.5.0.exe`가 생성됩니다.
 
 ### 단일 실행 파일(Single-File EXE) 빌드
 ```bat
@@ -87,4 +86,4 @@ dotnet run
 ```bash
 dist\MultiConverter.exe --selftest
 ```
-이미지/사운드/PDF/문서(HWPX→DOCX) 변환, 파일명 일괄 치환 및 넘버링, 오디오 멀티트랙 프로젝트 저장/불러오기 및 바운싱을 자동으로 검증합니다 (정상 통과 시 종료 코드 `0`).
+이미지/사운드/PDF/문서(HWPX↔HWP↔DOCX) 변환, 파일명 일괄 치환 및 넘버링, 오디오 멀티트랙 프로젝트 저장/불러오기 및 바운싱을 자동으로 검증합니다 (정상 통과 시 종료 코드 `0`).

@@ -1351,10 +1351,9 @@ public sealed class MainForm : Form
         int pdfCount = _items.Count(i => i.MediaType == MediaType.Pdf);
         int docCount = _items.Count(i => i.MediaType == MediaType.Document);
 
-        string hwpTag = DocumentConverter.HasHancomOffice() ? " · 한글 COM" : "";
         string engineInfo = _hasFfmpeg
-            ? $"엔진: 네이티브 GDI+ · Windows PDF · FFmpeg{hwpTag}"
-            : $"엔진: 네이티브 GDI+ · Windows PDF{hwpTag} (사운드/WEBP는 FFmpeg 필요)";
+            ? "엔진: 네이티브 GDI+ · Windows PDF · HwpLib · FFmpeg"
+            : "엔진: 네이티브 GDI+ · Windows PDF · HwpLib (사운드/WEBP는 FFmpeg 필요)";
         _lblStatus.Text = _items.Count == 0
             ? $"변환할 파일을 추가하세요  ·  {engineInfo}"
             : $"총 {_items.Count}개 (이미지 {imgCount}, 사운드 {audCount}, PDF {pdfCount}, 문서 {docCount})  ·  {engineInfo}";

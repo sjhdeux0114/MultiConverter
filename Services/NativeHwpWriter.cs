@@ -1,34 +1,142 @@
+using System.Globalization;
 using System.IO.Compression;
-using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using HwpLib.Object;
+using HwpLib.Object.BodyText;
+using HwpLib.Object.BodyText.Control;
+using HwpLib.Object.BodyText.Control.CtrlHeader;
+using HwpLib.Object.BodyText.Control.Gso;
+using HwpLib.Object.BodyText.Control.Gso.ShapeComponent;
+using HwpLib.Object.BodyText.Control.SectionDefine;
+using HwpLib.Object.BodyText.Control.Table;
+using HwpLib.Object.BodyText.Paragraph;
+using HwpLib.Object.DocInfo;
+using HwpLib.Object.DocInfo.BinData;
+using HwpLib.Object.DocInfo.BorderFill;
+using HwpLib.Object.DocInfo.BorderFill.FillInfo;
+using HwpLib.Object.DocInfo.CharShape;
+using HwpLib.Object.DocInfo.ParaShape;
+using HwpLib.Tool.BlankFileMaker;
+using HwpLib.Writer;
 
 namespace MultiConverter.Services;
 
 /// <summary>
-/// Pure .NET, zero-dependency minimal HWP 5.0 (OLE2 CFB v3 + raw-deflate) writer.
-/// Allows HWPX -> HWP conversion without Hancom Office installed (text &amp; paragraphs).
+/// Clean-room pure .NET HWPX -> HWP 5.0 writer modeled directly on neolord0/hwp2hwpx
+/// mapping principles and powered by HwpLibSharp (zero dependency on hwp.exe).
 /// </summary>
-public static class NativeHwpWriter
+public static partial class NativeHwpWriter
 {
-    private const int SectorSize = 512;
-    private const int MiniSectorSize = 64;
-    private const int MiniStreamCutoff = 4096;
-    private const uint EndOfChain = 0xFFFFFFFE;
-    private const uint FreeSect = 0xFFFFFFFF;
-    private const uint FatSect = 0xFFFFFFFD;
+    private const uint A4PrintableWidth = 42000u;
+    // Set bit 0 (LikeWord = true) so tables, shapes, and charts flow cleanly in document order without overlapping at (0,0)
+    private const uint DefaultCtrlTableProp = 0x082A2211u;
+    private const uint DefaultCtrlPictureProp = 0x040A6001u;
+    private const uint DefaultPicShapeCompProp = 0x24080000u;
+    private const uint GsoPictureId = 0x24706963u; // "$pic"
 
-    // HWP 5.0 record tags
-    private const int HWPTAG_DOCUMENT_PROPERTIES = 16;
-    private const int HWPTAG_ID_MAPPINGS = 17;
-    private const int HWPTAG_FACE_NAME = 19;
-    private const int HWPTAG_BORDER_FILL = 20;
-    private const int HWPTAG_CHAR_SHAPE = 21;
-    private const int HWPTAG_TAB_DEF = 22;
-    private const int HWPTAG_PARA_SHAPE = 25;
-    private const int HWPTAG_STYLE = 26;
-    private const int HWPTAG_PARA_HEADER = 66;
-    private const int HWPTAG_PARA_TEXT = 67;
-    private const int HWPTAG_PARA_CHAR_SHAPE = 68;
-    private const int HWPTAG_PARA_LINE_SEG = 69;
+    [GeneratedRegex(@"^Contents/section(\d+)\.xml$", RegexOptions.IgnoreCase)]
+    private static partial Regex SectionXmlRegex();
+
+    private sealed record HwpxCharStyle(bool Bold, bool Italic, bool Underline, bool Strikeout, int BaseSize, byte R, byte G, byte B);
+    private sealed record HwpxParaStyle(Alignment Align, int LineSpacePercent, int SpaceBefore, int SpaceAfter);
+    private sealed record HwpxBorderFillStyle(bool HasBorder, uint BorderColorBgr, bool HasFill, uint FillColorBgr);
+
+    private sealed class ConvertContext
+    {
+        public required HWPFile HwpFile { get; init; }
+        public required ZipArchive SrcZip { get; init; }
+        public required Dictionary<string, HwpxCharStyle> CharStyles { get; init; }
+        public required Dictionary<string, HwpxParaStyle> ParaStyles { get; init; }
+        public required Dictionary<string, HwpxBorderFillStyle> BorderFills { get; init; }
+        public required Dictionary<string, string> BinItemPaths { get; init; }
+        public Dictionary<string, int> CharShapeMap { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> ParaShapeMap { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> BorderFillMap { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> BinDataMap { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int DefaultParaShapeId { get; init; }
+        public int DefaultStyleId { get; init; }
+        public int DefaultTableBorderFillId { get; init; }
+        public uint NextParaInstanceId { get; set; } = 1;
+        public uint NextTableInstanceId { get; set; } = 0x10000001u;
+        public uint NextPicInstanceId { get; set; } = 0x20000001u;
+    }
+
+    public static void WriteHwp5FromHwpx(string hwpxPath, string hwpPath)
+    {
+        string? dir = Path.GetDirectoryName(hwpPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        HWPFile hwpFile = BlankFileMaker.Make();
+        Section section = hwpFile.BodyText.SectionList[0];
+        Paragraph firstPara = section.GetParagraph(0);
+        int defaultTableBfId = CreateDefaultTableBorderFill(hwpFile);
+
+        using var srcZip = ZipFile.OpenRead(hwpxPath);
+        var ctx = new ConvertContext
+        {
+            HwpFile = hwpFile,
+            SrcZip = srcZip,
+            CharStyles = ReadCharStyles(srcZip),
+            ParaStyles = ReadParaStyles(srcZip),
+            BorderFills = ReadBorderFills(srcZip),
+            BinItemPaths = ReadBinItemPaths(srcZip),
+            DefaultParaShapeId = firstPara.Header.ParaShapeId,
+            DefaultStyleId = firstPara.Header.StyleId,
+            DefaultTableBorderFillId = defaultTableBfId
+        };
+
+        List<ZipArchiveEntry> sections = ResolveOrderedSections(srcZip);
+        if (sections.Count > 0)
+            hwpFile.DocInfo.DocumentProperties.SectionCount = sections.Count;
+
+        for (int sIdx = 0; sIdx < sections.Count; sIdx++)
+        {
+            using Stream stream = sections[sIdx].Open();
+            XDocument doc = XDocument.Load(stream);
+            XElement? root = doc.Root;
+            if (root is null) continue;
+
+            Section targetSection;
+            Paragraph secFirstPara;
+            if (sIdx == 0)
+            {
+                targetSection = section;
+                secFirstPara = firstPara;
+            }
+            else
+            {
+                targetSection = hwpFile.BodyText.AddNewSection();
+                // Insert clean section-header paragraph carrying required secd/cold controls
+                HWPFile blankForSec = BlankFileMaker.Make();
+                secFirstPara = blankForSec.BodyText.SectionList[0].GetParagraph(0).Clone();
+                secFirstPara.Header.ParaShapeId = ctx.DefaultParaShapeId;
+                secFirstPara.Header.StyleId = (short)ctx.DefaultStyleId;
+                secFirstPara.Header.InstanceID = ctx.NextParaInstanceId++;
+                targetSection.InsertParagraph(0, secFirstPara);
+            }
+
+            ApplySectionPageDef(secFirstPara, root);
+
+            bool usedSecFirst = false;
+            foreach (XElement hwpxP in root.Elements().Where(e => e.Name.LocalName == "p"))
+            {
+                if (!usedSecFirst)
+                {
+                    ConvertParagraph(secFirstPara, hwpxP, ctx, isExistingFirst: true);
+                    usedSecFirst = true;
+                }
+                else
+                {
+                    Paragraph p = CreateNewParagraph(targetSection, ctx);
+                    ConvertParagraph(p, hwpxP, ctx, isExistingFirst: false);
+                }
+            }
+        }
+
+        HWPWriter.ToFile(hwpFile, hwpPath);
+    }
 
     public static void WriteHwp5FromParagraphs(string outputPath, IReadOnlyList<string> paragraphs)
     {
@@ -36,433 +144,826 @@ public static class NativeHwpWriter
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var safeParagraphs = paragraphs.Count > 0 ? paragraphs : [""];
+        HWPFile hwpFile = BlankFileMaker.Make();
+        Section section = hwpFile.BodyText.SectionList[0];
+        Paragraph first = section.GetParagraph(0);
 
-        byte[] fileHeader = BuildFileHeader();
-        byte[] docInfoRaw = BuildDocInfo();
-        byte[] sectionRaw = BuildSection0(safeParagraphs);
-
-        byte[] docInfoCompressed = RawDeflate(docInfoRaw);
-        byte[] sectionCompressed = RawDeflate(sectionRaw);
-
-        string preview = string.Join("\r\n", safeParagraphs);
-        if (preview.Length > 500) preview = preview[..500];
-        byte[] prvText = Encoding.Unicode.GetBytes(preview);
-
-        // Build OLE2 Compound File Binary (v3)
-        // Directory layout (fixed, simple, 100% spec-compliant):
-        //   0: Root Entry (storage)  -> child: 1 (FileHeader)
-        //   1: FileHeader (stream)   -> left: 2 (DocInfo), right: 3 (PrvText)
-        //   2: DocInfo (stream)
-        //   3: PrvText (stream)      -> right: 4 (BodyText)
-        //   4: BodyText (storage)    -> child: 5 (Section0)
-        //   5: Section0 (stream)
-        var entries = new List<CfbEntry>
-        {
-            CfbEntry.Storage("Root Entry", childId: 1),
-            CfbEntry.Stream("FileHeader", fileHeader, leftId: 2, rightId: 3),
-            CfbEntry.Stream("DocInfo", docInfoCompressed),
-            CfbEntry.Stream("PrvText", prvText, rightId: 4),
-            CfbEntry.Storage("BodyText", childId: 5),
-            CfbEntry.Stream("Section0", sectionCompressed)
-        };
-
-        byte[] cfbBytes = BuildCfbV3(entries);
-        File.WriteAllBytes(outputPath, cfbBytes);
-    }
-
-    private static byte[] BuildFileHeader()
-    {
-        byte[] buf = new byte[256];
-        byte[] sig = Encoding.ASCII.GetBytes("HWP Document File");
-        Array.Copy(sig, 0, buf, 0, sig.Length);
-
-        // Version 5.0.3.0 -> 0x05000300 (bytes: 00 03 00 05)
-        buf[32] = 0x00;
-        buf[33] = 0x03;
-        buf[34] = 0x00;
-        buf[35] = 0x05;
-
-        // Properties: bit 0 = compressed (1)
-        BitConverter.GetBytes(1u).CopyTo(buf, 36);
-        return buf;
-    }
-
-    private static byte[] BuildDocInfo()
-    {
-        using var ms = new MemoryStream();
-        using var bw = new BinaryWriter(ms, Encoding.Unicode, leaveOpen: true);
-
-        // 1. HWPTAG_DOCUMENT_PROPERTIES (26 bytes)
-        var docProps = new byte[26];
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 0);  // section count = 1
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 2);  // page start num
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 4);  // footnote start num
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 6);  // endnote start num
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 8);  // pic start num
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 10); // tbl start num
-        BitConverter.GetBytes((ushort)1).CopyTo(docProps, 12); // eq start num
-        WriteRecord(bw, HWPTAG_DOCUMENT_PROPERTIES, 0, docProps);
-
-        // 2. HWPTAG_ID_MAPPINGS (72 bytes: 18 int32 counts)
-        int[] counts =
-        [
-            0, // binData
-            1, // hangulFont
-            1, // englishFont
-            1, // hanjaFont
-            1, // japaneseFont
-            1, // otherFont
-            1, // symbolFont
-            1, // userFont
-            1, // borderFill
-            1, // charShape
-            1, // tabDef
-            0, // numbering
-            0, // bullet
-            1, // paraShape
-            1, // style
-            0, // memoShape
-            0, // trackChange
-            0  // trackChangeAuthor
-        ];
-        using (var idMs = new MemoryStream())
-        using (var idBw = new BinaryWriter(idMs))
-        {
-            foreach (int c in counts) idBw.Write(c);
-            WriteRecord(bw, HWPTAG_ID_MAPPINGS, 0, idMs.ToArray());
-        }
-
-        // 3. 7x HWPTAG_FACE_NAME ("맑은 고딕")
-        byte[] fontNameBytes = Encoding.Unicode.GetBytes("맑은 고딕");
-        using (var fnMs = new MemoryStream())
-        using (var fnBw = new BinaryWriter(fnMs))
-        {
-            fnBw.Write((byte)0x00); // property
-            fnBw.Write((ushort)("맑은 고딕".Length));
-            fnBw.Write(fontNameBytes);
-            byte[] facePayload = fnMs.ToArray();
-            for (int i = 0; i < 7; i++)
-                WriteRecord(bw, HWPTAG_FACE_NAME, 1, facePayload);
-        }
-
-        // 4. HWPTAG_BORDER_FILL (minimal solid none border)
-        using (var bfMs = new MemoryStream())
-        using (var bfBw = new BinaryWriter(bfMs))
-        {
-            bfBw.Write((ushort)0); // property
-            for (int side = 0; side < 4; side++)
-            {
-                bfBw.Write((byte)0);   // line type = NONE
-                bfBw.Write((byte)0);   // width
-                bfBw.Write(0u);        // color
-            }
-            // diagonal
-            bfBw.Write((byte)0);
-            bfBw.Write((byte)1);
-            bfBw.Write(0u);
-            bfBw.Write(0u); // fillInfo type = NONE
-            WriteRecord(bw, HWPTAG_BORDER_FILL, 1, bfMs.ToArray());
-        }
-
-        // 5. HWPTAG_CHAR_SHAPE (72 bytes minimal)
-        byte[] charShape = new byte[72];
-        // fontIds[0..6] = 0 (already 0)
-        for (int i = 0; i < 7; i++) charShape[14 + i] = 100; // font ratios = 100%
-        for (int i = 0; i < 7; i++) charShape[28 + i] = 100; // relative sizes = 100%
-        BitConverter.GetBytes(1000).CopyTo(charShape, 42);   // base size = 10pt (1000 HWPUNIT)
-        BitConverter.GetBytes(0u).CopyTo(charShape, 46);     // attributes
-        charShape[50] = 10;                                  // shadow gap X
-        charShape[51] = 10;                                  // shadow gap Y
-        BitConverter.GetBytes(0x00000000u).CopyTo(charShape, 52); // text color (black)
-        BitConverter.GetBytes(0x00000000u).CopyTo(charShape, 56); // underline color
-        BitConverter.GetBytes(0x00000000u).CopyTo(charShape, 60); // shade color
-        BitConverter.GetBytes(0x00C0C0C0u).CopyTo(charShape, 64); // shadow color
-        WriteRecord(bw, HWPTAG_CHAR_SHAPE, 1, charShape);
-
-        // 6. HWPTAG_TAB_DEF (8 bytes)
-        WriteRecord(bw, HWPTAG_TAB_DEF, 1, new byte[8]);
-
-        // 7. HWPTAG_PARA_SHAPE (54 bytes)
-        byte[] paraShape = new byte[54];
-        BitConverter.GetBytes(160).CopyTo(paraShape, 24); // line spacing 160%
-        WriteRecord(bw, HWPTAG_PARA_SHAPE, 1, paraShape);
-
-        // 8. HWPTAG_STYLE (Normal / 바탕글)
-        using (var stMs = new MemoryStream())
-        using (var stBw = new BinaryWriter(stMs))
-        {
-            string kName = "바탕글";
-            string eName = "Normal";
-            stBw.Write((ushort)kName.Length);
-            stBw.Write(Encoding.Unicode.GetBytes(kName));
-            stBw.Write((ushort)eName.Length);
-            stBw.Write(Encoding.Unicode.GetBytes(eName));
-            stBw.Write((byte)0);   // type = para
-            stBw.Write((byte)0);   // nextStyleId
-            stBw.Write((short)1042); // langId = ko-KR
-            stBw.Write((ushort)0); // paraShapeId
-            stBw.Write((ushort)0); // charShapeId
-            stBw.Write((ushort)0); // lockForm
-            WriteRecord(bw, HWPTAG_STYLE, 1, stMs.ToArray());
-        }
-
-        return ms.ToArray();
-    }
-
-    private static byte[] BuildSection0(IReadOnlyList<string> paragraphs)
-    {
-        using var ms = new MemoryStream();
-        using var bw = new BinaryWriter(ms, Encoding.Unicode, leaveOpen: true);
-
-        int yPos = 0;
         for (int i = 0; i < paragraphs.Count; i++)
         {
-            // Strip raw control chars except tab; ensure trailing CR (0x000D)
-            string clean = paragraphs[i].Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", " ");
-            string paraStr = clean + "\r";
-            byte[] textBytes = Encoding.Unicode.GetBytes(paraStr);
-            uint charCount = (uint)paraStr.Length;
-            bool isLast = i == paragraphs.Count - 1;
-            if (isLast)
-                charCount |= 0x80000000u; // bit 31 marks last paragraph in list
-
-            // HWPTAG_PARA_HEADER (24 bytes)
-            byte[] paraHdr = new byte[24];
-            BitConverter.GetBytes(charCount).CopyTo(paraHdr, 0);
-            BitConverter.GetBytes(0u).CopyTo(paraHdr, 4);      // control mask
-            BitConverter.GetBytes((ushort)0).CopyTo(paraHdr, 8);  // paraShapeId
-            paraHdr[10] = 0;                                       // styleId
-            paraHdr[11] = 0;                                       // column split
-            BitConverter.GetBytes((ushort)1).CopyTo(paraHdr, 12); // charShapeCount = 1
-            BitConverter.GetBytes((ushort)0).CopyTo(paraHdr, 14); // rangeTagCount = 0
-            BitConverter.GetBytes((ushort)1).CopyTo(paraHdr, 16); // lineSegCount = 1
-            BitConverter.GetBytes(0u).CopyTo(paraHdr, 18);        // instanceId
-            BitConverter.GetBytes((ushort)0).CopyTo(paraHdr, 22); // isMerged
-            WriteRecord(bw, HWPTAG_PARA_HEADER, 0, paraHdr);
-
-            // HWPTAG_PARA_TEXT
-            if (clean.Length > 0)
-                WriteRecord(bw, HWPTAG_PARA_TEXT, 1, textBytes);
-
-            // HWPTAG_PARA_CHAR_SHAPE (8 bytes: pos=0, charShapeId=0)
-            WriteRecord(bw, HWPTAG_PARA_CHAR_SHAPE, 1, new byte[8]);
-
-            // HWPTAG_PARA_LINE_SEG (36 bytes minimal)
-            byte[] lineSeg = new byte[36];
-            BitConverter.GetBytes(0u).CopyTo(lineSeg, 0);        // text start pos
-            BitConverter.GetBytes(yPos).CopyTo(lineSeg, 4);      // vertical pos
-            BitConverter.GetBytes(1000).CopyTo(lineSeg, 8);      // line height
-            BitConverter.GetBytes(1000).CopyTo(lineSeg, 12);     // text height
-            BitConverter.GetBytes(850).CopyTo(lineSeg, 16);      // baseline distance
-            BitConverter.GetBytes(600).CopyTo(lineSeg, 20);      // line spacing
-            BitConverter.GetBytes(0).CopyTo(lineSeg, 24);        // column start
-            BitConverter.GetBytes(42520).CopyTo(lineSeg, 28);    // segment width (~A4 printable)
-            BitConverter.GetBytes(0x00060000u).CopyTo(lineSeg, 32);
-            WriteRecord(bw, HWPTAG_PARA_LINE_SEG, 1, lineSeg);
-
-            yPos += 1600;
-        }
-
-        return ms.ToArray();
-    }
-
-    private static void WriteRecord(BinaryWriter bw, int tagId, int level, byte[] payload)
-    {
-        uint sizeField = payload.Length >= 0xFFF ? 0xFFFu : (uint)payload.Length;
-        uint header = (uint)((tagId & 0x3FF) | ((level & 0x3FF) << 10)) | (sizeField << 20);
-        bw.Write(header);
-        if (payload.Length >= 0xFFF)
-            bw.Write((uint)payload.Length);
-        if (payload.Length > 0)
-            bw.Write(payload);
-    }
-
-    private static byte[] RawDeflate(byte[] raw)
-    {
-        using var ms = new MemoryStream();
-        using (var ds = new DeflateStream(ms, CompressionLevel.Optimal, leaveOpen: true))
-            ds.Write(raw, 0, raw.Length);
-        return ms.ToArray();
-    }
-
-    // --- Minimal OLE2 Compound File Binary (CFB v3) writer ---
-    private sealed class CfbEntry
-    {
-        public required string Name { get; init; }
-        public required byte ObjectType { get; init; } // 1=storage, 2=stream, 5=root
-        public int LeftId { get; init; } = -1;
-        public int RightId { get; init; } = -1;
-        public int ChildId { get; init; } = -1;
-        public byte[] Data { get; init; } = [];
-        public uint StartSector { get; set; } = EndOfChain;
-
-        public static CfbEntry Storage(string name, int childId = -1, int leftId = -1, int rightId = -1) => new()
-        {
-            Name = name,
-            ObjectType = name == "Root Entry" ? (byte)5 : (byte)1,
-            ChildId = childId,
-            LeftId = leftId,
-            RightId = rightId
-        };
-
-        public static CfbEntry Stream(string name, byte[] data, int leftId = -1, int rightId = -1) => new()
-        {
-            Name = name,
-            ObjectType = 2,
-            Data = data,
-            LeftId = leftId,
-            RightId = rightId
-        };
-    }
-
-    private static byte[] BuildCfbV3(List<CfbEntry> entries)
-    {
-        var regularSectors = new List<byte[]>();
-        var fat = new List<uint>();
-
-        var miniStream = new MemoryStream();
-        var miniFat = new List<uint>();
-
-        uint AllocRegularChain(byte[] data)
-        {
-            if (data.Length == 0) return EndOfChain;
-            int count = (data.Length + SectorSize - 1) / SectorSize;
-            uint first = (uint)regularSectors.Count;
-            for (int i = 0; i < count; i++)
+            string text = SanitizeText(paragraphs[i]);
+            if (i == 0)
             {
-                byte[] sec = new byte[SectorSize];
-                int copyLen = Math.Min(SectorSize, data.Length - i * SectorSize);
-                Array.Copy(data, i * SectorSize, sec, 0, copyLen);
-                regularSectors.Add(sec);
-                fat.Add(i == count - 1 ? EndOfChain : first + (uint)i + 1);
+                if (text.Length > 0)
+                {
+                    if (first.Text is null) first.CreateText();
+                    first.Text!.AddString(text);
+                }
             }
-            return first;
-        }
-
-        uint AllocMiniChain(byte[] data)
-        {
-            if (data.Length == 0) return EndOfChain;
-            int count = (data.Length + MiniSectorSize - 1) / MiniSectorSize;
-            uint first = (uint)miniFat.Count;
-            for (int i = 0; i < count; i++)
-            {
-                byte[] sec = new byte[MiniSectorSize];
-                int copyLen = Math.Min(MiniSectorSize, data.Length - i * MiniSectorSize);
-                Array.Copy(data, i * MiniSectorSize, sec, 0, copyLen);
-                miniStream.Write(sec, 0, MiniSectorSize);
-                miniFat.Add(i == count - 1 ? EndOfChain : first + (uint)i + 1);
-            }
-            return first;
-        }
-
-        // 1. Place stream data (mini vs regular)
-        foreach (CfbEntry e in entries)
-        {
-            if (e.ObjectType != 2 || e.Data.Length == 0) continue;
-            if (e.Data.Length < MiniStreamCutoff)
-                e.StartSector = AllocMiniChain(e.Data);
             else
-                e.StartSector = AllocRegularChain(e.Data);
-        }
-
-        // 2. Write MiniStream as a regular chain attached to Root Entry
-        byte[] miniStreamBytes = miniStream.ToArray();
-        entries[0].StartSector = AllocRegularChain(miniStreamBytes);
-
-        // 3. Write MiniFAT sector(s)
-        uint firstMiniFatSector = EndOfChain;
-        uint miniFatSectorCount = 0;
-        if (miniFat.Count > 0)
-        {
-            byte[] miniFatBytes = new byte[((miniFat.Count * 4 + SectorSize - 1) / SectorSize) * SectorSize];
-            for (int i = 0; i < miniFatBytes.Length; i++) miniFatBytes[i] = 0xFF;
-            for (int i = 0; i < miniFat.Count; i++)
-                BitConverter.GetBytes(miniFat[i]).CopyTo(miniFatBytes, i * 4);
-            firstMiniFatSector = AllocRegularChain(miniFatBytes);
-            miniFatSectorCount = (uint)(miniFatBytes.Length / SectorSize);
-        }
-
-        // 4. Write Directory sector(s) (4 entries * 128 bytes per 512B sector)
-        int dirEntriesPadded = ((entries.Count + 3) / 4) * 4;
-        byte[] dirBytes = new byte[dirEntriesPadded * 128];
-        for (int i = 0; i < entries.Count; i++)
-        {
-            CfbEntry e = entries[i];
-            int off = i * 128;
-            byte[] nameBytes = Encoding.Unicode.GetBytes(e.Name + "\0");
-            Array.Copy(nameBytes, 0, dirBytes, off, Math.Min(64, nameBytes.Length));
-            BitConverter.GetBytes((ushort)Math.Min(64, nameBytes.Length)).CopyTo(dirBytes, off + 64);
-            dirBytes[off + 66] = e.ObjectType;
-            dirBytes[off + 67] = 1; // color = black
-            BitConverter.GetBytes(e.LeftId).CopyTo(dirBytes, off + 68);
-            BitConverter.GetBytes(e.RightId).CopyTo(dirBytes, off + 72);
-            BitConverter.GetBytes(e.ChildId).CopyTo(dirBytes, off + 76);
-            // state bits, timestamps, CLSID = 0
-            uint startSec = e.ObjectType == 1 ? 0u : e.StartSector;
-            if (e.ObjectType == 2 && e.Data.Length == 0) startSec = 0u;
-            ulong size = e.ObjectType == 5 ? (ulong)miniStreamBytes.Length : (ulong)e.Data.Length;
-            BitConverter.GetBytes(startSec).CopyTo(dirBytes, off + 116);
-            BitConverter.GetBytes(size).CopyTo(dirBytes, off + 120);
-        }
-        uint firstDirSector = AllocRegularChain(dirBytes);
-
-        // 5. Write FAT sector(s) (supports up to 109 FAT sectors in header DIFAT = ~7MB+ files easily)
-        int fatSectorsNeeded = 0;
-        while (true)
-        {
-            int next = (fat.Count + fatSectorsNeeded + 127) / 128;
-            if (next == fatSectorsNeeded) break;
-            fatSectorsNeeded = next;
-        }
-
-        var fatSectorIds = new List<uint>();
-        for (int i = 0; i < fatSectorsNeeded; i++)
-        {
-            uint secId = (uint)regularSectors.Count;
-            fatSectorIds.Add(secId);
-            regularSectors.Add(new byte[SectorSize]);
-            fat.Add(FatSect);
-        }
-
-        for (int i = 0; i < fatSectorsNeeded; i++)
-        {
-            byte[] sec = regularSectors[(int)fatSectorIds[i]];
-            for (int j = 0; j < 128; j++)
             {
-                int idx = i * 128 + j;
-                uint val = idx < fat.Count ? fat[idx] : FreeSect;
-                BitConverter.GetBytes(val).CopyTo(sec, j * 4);
+                Paragraph p = section.AddNewParagraph();
+                p.Header.ParaShapeId = first.Header.ParaShapeId;
+                p.Header.StyleId = first.Header.StyleId;
+                p.Header.InstanceID = (uint)(i + 1);
+                p.Header.IsMergedByTrack = 0;
+                p.CreateCharShape();
+                p.CharShape!.AddParaCharShape(0, 0);
+                p.Header.CharShapeCount = 1;
+                if (text.Length > 0)
+                {
+                    p.CreateText();
+                    p.Text!.AddString(text);
+                }
             }
         }
 
-        // 6. Build 512-byte CFB v3 Header
-        byte[] header = new byte[SectorSize];
-        byte[] magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-        Array.Copy(magic, 0, header, 0, 8);
-        BitConverter.GetBytes((ushort)0x003E).CopyTo(header, 24); // minor version
-        BitConverter.GetBytes((ushort)0x0003).CopyTo(header, 26); // major version = 3
-        BitConverter.GetBytes((ushort)0xFFFE).CopyTo(header, 28); // little-endian BOM
-        BitConverter.GetBytes((ushort)9).CopyTo(header, 30);      // sector shift = 512B
-        BitConverter.GetBytes((ushort)6).CopyTo(header, 32);      // mini sector shift = 64B
-        BitConverter.GetBytes((uint)fatSectorsNeeded).CopyTo(header, 44);
-        BitConverter.GetBytes(firstDirSector).CopyTo(header, 48);
-        BitConverter.GetBytes((uint)MiniStreamCutoff).CopyTo(header, 56);
-        BitConverter.GetBytes(firstMiniFatSector).CopyTo(header, 60);
-        BitConverter.GetBytes(miniFatSectorCount).CopyTo(header, 64);
-        BitConverter.GetBytes(EndOfChain).CopyTo(header, 68); // first DIFAT sector
-        BitConverter.GetBytes(0u).CopyTo(header, 72);         // DIFAT sector count
+        HWPWriter.ToFile(hwpFile, outputPath);
+    }
 
-        for (int i = 0; i < 109; i++)
+    private static Paragraph CreateNewParagraph(IParagraphList list, ConvertContext ctx)
+    {
+        Paragraph p = list.AddNewParagraph();
+        p.Header.ParaShapeId = ctx.DefaultParaShapeId;
+        p.Header.StyleId = (short)ctx.DefaultStyleId;
+        p.Header.DivideSort.IsDivideSection = false;
+        p.Header.DivideSort.IsDivideMultiColumn = false;
+        p.Header.DivideSort.IsDividePage = false;
+        p.Header.DivideSort.IsDivideColumn = false;
+        p.Header.CharShapeCount = 1;
+        p.Header.RangeTagCount = 0;
+        p.Header.LineAlignCount = 1;
+        p.Header.InstanceID = ctx.NextParaInstanceId++;
+        p.Header.IsMergedByTrack = 0;
+        p.CreateCharShape();
+        return p;
+    }
+
+    private static void ConvertParagraph(Paragraph p, XElement hwpxP, ConvertContext ctx, bool isExistingFirst)
+    {
+        p.Header.ParaShapeId = GetOrCreateParaShape(ctx, hwpxP.Attribute("paraPrIDRef")?.Value);
+
+        int charPos = 0;
+        if (isExistingFirst && p.Text is not null)
         {
-            uint val = i < fatSectorIds.Count ? fatSectorIds[i] : FreeSect;
-            BitConverter.GetBytes(val).CopyTo(header, 76 + i * 4);
+            foreach (var ch in p.Text.CharList)
+            {
+                // Skip trailing paragraph break (0x000D) because AddString inserts before it.
+                if (ch.Code == 0x000D) continue;
+                charPos += ch.CharSize;
+            }
         }
 
-        using var outMs = new MemoryStream(SectorSize + regularSectors.Count * SectorSize);
-        outMs.Write(header, 0, SectorSize);
-        foreach (byte[] sec in regularSectors)
-            outMs.Write(sec, 0, SectorSize);
-        return outMs.ToArray();
+        var styleRuns = new List<(int Pos, int ShapeId)>();
+        bool addedControl = false;
+
+        foreach (XElement run in hwpxP.Elements().Where(e => e.Name.LocalName == "run"))
+        {
+            int shapeId = GetOrCreateCharShape(ctx, run.Attribute("charPrIDRef")?.Value);
+
+            foreach (XElement child in run.Elements())
+            {
+                string local = child.Name.LocalName;
+                if (local == "t")
+                {
+                    foreach (XNode node in child.Nodes())
+                    {
+                        if (node is XText txt && txt.Value.Length > 0)
+                        {
+                            string s = SanitizeText(txt.Value);
+                            if (s.Length == 0) continue;
+                            EnsureParaText(p).AddString(s);
+                            styleRuns.Add((charPos, shapeId));
+                            charPos += s.Length;
+                        }
+                        else if (node is XElement el && el.Name.LocalName is "tab" or "lineBreak")
+                        {
+                            string s = el.Name.LocalName == "tab" ? "    " : " ";
+                            EnsureParaText(p).AddString(s);
+                            styleRuns.Add((charPos, shapeId));
+                            charPos += s.Length;
+                        }
+                    }
+                }
+                else if (local == "equation")
+                {
+                    string script = SanitizeText(child.Elements().FirstOrDefault(e => e.Name.LocalName == "script")?.Value ?? "");
+                    if (script.Length > 0)
+                    {
+                        EnsureParaText(p).AddString(script);
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += script.Length;
+                    }
+                }
+                else if (local == "tbl")
+                {
+                    if (TryAddTable(p, child, ctx))
+                    {
+                        addedControl = true;
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += 8;
+                    }
+                }
+                else if (local == "pic")
+                {
+                    if (TryAddEmbeddedPicture(p, child, ctx))
+                    {
+                        addedControl = true;
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += 8;
+                    }
+                }
+                else if (local == "chart" || child.Attribute("chartIDRef") is not null)
+                {
+                    string? chartRef = child.Attribute("chartIDRef")?.Value;
+                    if (!string.IsNullOrEmpty(chartRef) && TryAddChartPicture(p, chartRef, ctx))
+                    {
+                        addedControl = true;
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += 8;
+                    }
+                }
+                else if (local == "switch")
+                {
+                    string? chartRef = child.Descendants().FirstOrDefault(e => e.Attribute("chartIDRef") is not null)?.Attribute("chartIDRef")?.Value;
+                    if (!string.IsNullOrEmpty(chartRef) && TryAddChartPicture(p, chartRef, ctx))
+                    {
+                        addedControl = true;
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += 8;
+                    }
+                }
+                else if (local is "rect" or "ellipse" or "polygon" or "line" or "connectLine" or "arc" or "curve")
+                {
+                    byte[]? png = HwpxGraphicRenderer.RenderShapeToPng(child, out uint hw, out uint hh);
+                    if (png is not null && TryAddPngPicture(p, png, hw, hh, ctx))
+                    {
+                        addedControl = true;
+                        styleRuns.Add((charPos, shapeId));
+                        charPos += 8;
+                    }
+                }
+            }
+        }
+
+        if (addedControl)
+            p.Header.ControlMask.Value |= 0x800u;
+
+        // Reconcile CharShape runs cleanly
+        if (isExistingFirst && p.CharShape is not null)
+        {
+            int lastShape = 0;
+            foreach (var (pos, sId) in styleRuns)
+            {
+                if (sId != lastShape)
+                {
+                    p.CharShape.AddParaCharShape(pos, sId);
+                    lastShape = sId;
+                }
+            }
+            p.Header.CharShapeCount = Math.Max(1, p.CharShape.PositionShapeIdPairList.Count);
+        }
+        else if (!isExistingFirst && p.CharShape is not null)
+        {
+            if (styleRuns.Count == 0)
+            {
+                p.CharShape.AddParaCharShape(0, 0);
+            }
+            else
+            {
+                int lastShape = -1;
+                foreach (var (pos, sId) in styleRuns)
+                {
+                    if (pos == 0 || sId != lastShape)
+                    {
+                        p.CharShape.AddParaCharShape(pos, sId);
+                        lastShape = sId;
+                    }
+                }
+            }
+            p.Header.CharShapeCount = Math.Max(1, p.CharShape.PositionShapeIdPairList.Count);
+        }
+
+        // Populate a valid LineSeg matching the paragraph's tallest run/control
+        // (Hancom 2014 crashes on open when LineSeg is missing).
+        if (!isExistingFirst)
+        {
+            p.CreateLineSeg();
+            var seg = p.LineSeg!.AddNewLineSegItem();
+            seg.TextStartPosition = 0;
+            seg.LineVerticalPosition = 0;
+            seg.LineHeight = 1000;
+            seg.TextPartHeight = 1000;
+            seg.DistanceBaseLineToLineVerticalPosition = 850;
+            seg.LineSpace = 600;
+            seg.StartPositionFromColumn = 0;
+            seg.SegmentWidth = 42000;
+            seg.Tag.Value = 393216u;
+            p.Header.LineAlignCount = 1;
+        }
+    }
+
+    private static bool TryAddTable(Paragraph parent, XElement hwpxTbl, ConvertContext ctx)
+    {
+        var hwpxRows = hwpxTbl.Elements().Where(e => e.Name.LocalName == "tr").ToList();
+        if (hwpxRows.Count == 0) return false;
+
+        int rowCount = hwpxRows.Count;
+        int colCount = Math.Max(1, hwpxRows.Max(tr => tr.Elements().Where(e => e.Name.LocalName == "tc").Sum(tc =>
+        {
+            XElement? sp = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellSpan");
+            return sp is not null && int.TryParse(sp.Attribute("colSpan")?.Value, out int cs) && cs > 1 ? cs : 1;
+        })));
+
+        uint tableW = A4PrintableWidth;
+        uint tableH = (uint)(rowCount * 2400);
+        XElement? szEl = hwpxTbl.Elements().FirstOrDefault(e => e.Name.LocalName == "sz");
+        if (szEl is not null)
+        {
+            if (uint.TryParse(szEl.Attribute("width")?.Value, out uint w) && w > 0)
+                tableW = Math.Clamp(w, 4000u, A4PrintableWidth);
+            if (uint.TryParse(szEl.Attribute("height")?.Value, out uint h) && h > 0)
+                tableH = Math.Max(1200u, h);
+        }
+
+        try
+        {
+            var ctrlObj = parent.AddNewControl(ControlType.Table);
+            if (ctrlObj is not ControlTable tblCtrl) return false;
+
+            EnsureParaText(parent).AddExtendCharForTable();
+
+            CtrlHeaderGso hdr = (CtrlHeaderGso)tblCtrl.GetHeader()!;
+            hdr.Property.Value = DefaultCtrlTableProp;
+            hdr.Width = tableW;
+            hdr.Height = tableH;
+            hdr.InstanceId = ctx.NextTableInstanceId++;
+            hdr.OutterMarginLeft = 283;
+            hdr.OutterMarginRight = 283;
+            hdr.OutterMarginTop = 283;
+            hdr.OutterMarginBottom = 283;
+
+            Table table = tblCtrl.Table;
+            table.Property.DivideAtPageBoundary = DivideAtPageBoundary.DivideByCell;
+            table.Property.AutoRepeatTitleRow = false;
+            table.RowCount = rowCount;
+            table.ColumnCount = colCount;
+            table.CellSpacing = 0;
+            table.LeftInnerMargin = 510;
+            table.RightInnerMargin = 510;
+            table.TopInnerMargin = 141;
+            table.BottomInnerMargin = 141;
+            table.BorderFillId = ctx.DefaultTableBorderFillId;
+
+            for (int r = 0; r < hwpxRows.Count; r++)
+            {
+                Row row = tblCtrl.AddNewRow();
+                var tcs = hwpxRows[r].Elements().Where(e => e.Name.LocalName == "tc").ToList();
+                table.AddCellCountOfRow(tcs.Count);
+
+                int fallbackCol = 0;
+                foreach (XElement tc in tcs)
+                {
+                    Cell cell = row.AddNewCell();
+                    ListHeaderForCell lh = cell.ListHeader;
+
+                    int colSpan = 1, rowSpan = 1;
+                    XElement? spanEl = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellSpan");
+                    if (spanEl is not null)
+                    {
+                        if (int.TryParse(spanEl.Attribute("colSpan")?.Value, out int cs) && cs > 1) colSpan = Math.Min(cs, colCount);
+                        if (int.TryParse(spanEl.Attribute("rowSpan")?.Value, out int rs) && rs > 1) rowSpan = Math.Min(rs, rowCount - r);
+                    }
+
+                    int colAddr = fallbackCol, rowAddr = r;
+                    XElement? addrEl = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellAddr");
+                    if (addrEl is not null)
+                    {
+                        if (int.TryParse(addrEl.Attribute("colAddr")?.Value, out int ca) && ca >= 0) colAddr = ca;
+                        if (int.TryParse(addrEl.Attribute("rowAddr")?.Value, out int ra) && ra >= 0) rowAddr = ra;
+                    }
+
+                    long cellW = Math.Max(1000L, (long)tableW * colSpan / colCount);
+                    long cellH = 2200L;
+                    XElement? cellSzEl = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "cellSz");
+                    if (cellSzEl is not null)
+                    {
+                        if (long.TryParse(cellSzEl.Attribute("width")?.Value, out long cw) && cw > 0)
+                            cellW = Math.Clamp(cw, 800L, tableW);
+                        if (long.TryParse(cellSzEl.Attribute("height")?.Value, out long ch) && ch > 0)
+                            cellH = Math.Max(800L, ch);
+                    }
+
+                    lh.ColIndex = colAddr;
+                    lh.RowIndex = rowAddr;
+                    lh.ColSpan = colSpan;
+                    lh.RowSpan = rowSpan;
+                    lh.Width = cellW;
+                    lh.Height = cellH;
+                    lh.LeftMargin = 510;
+                    lh.RightMargin = 510;
+                    lh.TopMargin = 141;
+                    lh.BottomMargin = 141;
+                    lh.BorderFillId = GetOrCreateBorderFill(ctx, tc.Attribute("borderFillIDRef")?.Value);
+                    lh.TextWidth = Math.Max(200L, cellW - 1020L);
+
+                    XElement? subList = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "subList");
+                    int paraCount = 0;
+                    if (subList is not null)
+                    {
+                        foreach (XElement cellP in subList.Elements().Where(e => e.Name.LocalName == "p"))
+                        {
+                            Paragraph cp = CreateNewParagraph(cell.ParagraphList, ctx);
+                            ConvertParagraph(cp, cellP, ctx, isExistingFirst: false);
+                            paraCount++;
+                        }
+                    }
+                    if (paraCount == 0)
+                    {
+                        Paragraph empty = CreateNewParagraph(cell.ParagraphList, ctx);
+                        empty.CharShape!.AddParaCharShape(0, 0);
+                        empty.Header.CharShapeCount = 1;
+                        paraCount = 1;
+                    }
+                    lh.ParaCount = paraCount;
+                    fallbackCol = colAddr + colSpan;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryAddEmbeddedPicture(Paragraph parent, XElement picEl, ConvertContext ctx)
+    {
+        XElement? imgEl = picEl.Descendants().FirstOrDefault(e => e.Name.LocalName == "img");
+        string? binId = imgEl?.Attribute("binaryItemIDRef")?.Value;
+        if (string.IsNullOrEmpty(binId)) return false;
+
+        int hwpBinId = GetOrRegisterBinData(ctx, binId);
+        if (hwpBinId <= 0) return false;
+
+        XElement? szEl = picEl.Elements().FirstOrDefault(e => e.Name.LocalName == "curSz")
+                         ?? picEl.Elements().FirstOrDefault(e => e.Name.LocalName == "sz")
+                         ?? picEl.Elements().FirstOrDefault(e => e.Name.LocalName == "orgSz");
+        uint w = 28000u, h = 18000u;
+        if (szEl is not null)
+        {
+            if (uint.TryParse(szEl.Attribute("width")?.Value, out uint sw) && sw > 0) w = sw;
+            if (uint.TryParse(szEl.Attribute("height")?.Value, out uint sh) && sh > 0) h = sh;
+        }
+
+        if (w > A4PrintableWidth)
+        {
+            double scale = (double)A4PrintableWidth / w;
+            w = A4PrintableWidth;
+            h = Math.Max(500u, (uint)Math.Round(h * scale));
+        }
+
+        return AttachPictureControl(parent, hwpBinId, w, h, ctx);
+    }
+
+    private static bool TryAddChartPicture(Paragraph parent, string chartRef, ConvertContext ctx)
+    {
+        byte[]? png = HwpxGraphicRenderer.RenderChartToPng(ctx.SrcZip, chartRef);
+        return png is not null && TryAddPngPicture(parent, png, 32250u, 18750u, ctx);
+    }
+
+    private static bool TryAddPngPicture(Paragraph parent, byte[] pngBytes, uint w, uint h, ConvertContext ctx)
+    {
+        if (pngBytes.Length == 0) return false;
+
+        int nextIndex = ctx.HwpFile.BinData.EmbeddedBinaryDataList.Count + 1;
+        string streamName = $"BIN{nextIndex:X4}.png";
+        ctx.HwpFile.BinData.AddNewEmbeddedBinaryData(streamName, pngBytes, BinDataCompress.ByStorageDefault);
+
+        BinDataInfo bd = ctx.HwpFile.DocInfo.AddNewBinData();
+        bd.Property.Type = BinDataType.Embedding;
+        bd.Property.Compress = BinDataCompress.ByStorageDefault;
+        bd.Property.State = BinDataState.NotAccess;
+        bd.BinDataId = nextIndex;
+        bd.ExtensionForEmbedding = "png";
+
+        if (w > A4PrintableWidth)
+        {
+            double scale = (double)A4PrintableWidth / w;
+            w = A4PrintableWidth;
+            h = Math.Max(500u, (uint)Math.Round(h * scale));
+        }
+
+        return AttachPictureControl(parent, nextIndex, w, h, ctx);
+    }
+
+    private static bool AttachPictureControl(Paragraph parent, int binItemId, uint w, uint h, ConvertContext ctx)
+    {
+        try
+        {
+            var gso = parent.AddNewGsoControl(GsoControlType.Picture);
+            if (gso is not ControlPicture picCtrl) return false;
+
+            EnsureParaText(parent).AddExtendCharForGSO();
+
+            CtrlHeaderGso? hdr = picCtrl.GetHeader();
+            if (hdr is null) return false;
+            hdr.Property.Value = DefaultCtrlPictureProp;
+            hdr.Width = w;
+            hdr.Height = h;
+            hdr.OutterMarginTop = 283;
+            hdr.OutterMarginBottom = 283;
+            hdr.InstanceId = ctx.NextPicInstanceId++;
+
+            ShapeComponentNormal sc = (ShapeComponentNormal)picCtrl.ShapeComponent;
+            sc.GsoId = GsoPictureId;
+            sc.OffsetX = 0;
+            sc.OffsetY = 0;
+            sc.GroupingCount = 0;
+            sc.LocalFileVersion = 1;
+            sc.WidthAtCreate = (int)w;
+            sc.HeightAtCreate = (int)h;
+            sc.WidthAtCurrent = (int)w;
+            sc.HeightAtCurrent = (int)h;
+            sc.RotateAngle = 0;
+            sc.RotateXCenter = (int)(w / 2);
+            sc.RotateYCenter = (int)(h / 2);
+            sc.Property.Value = DefaultPicShapeCompProp;
+
+            // 6-element affine identity matrices (indices 0..5)
+            sc.RenderingInfo.TranslationMatrix.SetValue(0, 1.0);
+            sc.RenderingInfo.TranslationMatrix.SetValue(4, 1.0);
+            var pair = sc.RenderingInfo.AddNewScaleRotateMatrixPair();
+            pair.ScaleMatrix.SetValue(0, 1.0);
+            pair.ScaleMatrix.SetValue(4, 1.0);
+            pair.RotateMatrix.SetValue(0, 1.0);
+            pair.RotateMatrix.SetValue(4, 1.0);
+
+            var scp = picCtrl.ShapeComponentPicture;
+            scp.BorderColor.Value = 0;
+            scp.BorderThickness = 0;
+            scp.LeftTop.X = 0; scp.LeftTop.Y = 0;
+            scp.RightTop.X = w; scp.RightTop.Y = 0;
+            scp.LeftBottom.X = 0; scp.LeftBottom.Y = h;
+            scp.RightBottom.X = w; scp.RightBottom.Y = h;
+            scp.LeftAfterCutting = 0;
+            scp.TopAfterCutting = 0;
+            scp.RightAfterCutting = (int)w;
+            scp.BottomAfterCutting = (int)h;
+            scp.PictureInfo.BinItemID = binItemId;
+            scp.PictureInfo.Effect = HwpLib.Object.DocInfo.BorderFill.FillInfo.PictureEffect.RealPicture;
+            scp.ImageWidth = w;
+            scp.ImageHeight = h;
+            scp.InstanceId = hdr.InstanceId;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static HwpLib.Object.BodyText.Paragraph.Text.ParaText EnsureParaText(Paragraph p)
+    {
+        if (p.Text is null) p.CreateText();
+        return p.Text!;
+    }
+
+    private static int GetOrRegisterBinData(ConvertContext ctx, string hwpxBinId)
+    {
+        if (ctx.BinDataMap.TryGetValue(hwpxBinId, out int existing))
+            return existing;
+        if (!ctx.BinItemPaths.TryGetValue(hwpxBinId, out string? entryPath))
+            return 0;
+
+        ZipArchiveEntry? zipEntry = ctx.SrcZip.Entries
+            .FirstOrDefault(e => string.Equals(e.FullName.Replace('\\', '/'), entryPath, StringComparison.OrdinalIgnoreCase));
+        if (zipEntry is null) return 0;
+
+        string ext = Path.GetExtension(entryPath).TrimStart('.').ToLowerInvariant();
+        if (string.IsNullOrEmpty(ext)) ext = "png";
+        if (ext == "jpeg") ext = "jpg";
+
+        using var ms = new MemoryStream();
+        using (Stream s = zipEntry.Open())
+            s.CopyTo(ms);
+        byte[] bytes = ms.ToArray();
+        if (bytes.Length == 0) return 0;
+
+        int nextIndex = ctx.HwpFile.BinData.EmbeddedBinaryDataList.Count + 1;
+        string streamName = $"BIN{nextIndex:X4}.{ext}";
+        ctx.HwpFile.BinData.AddNewEmbeddedBinaryData(streamName, bytes, BinDataCompress.ByStorageDefault);
+
+        BinDataInfo bd = ctx.HwpFile.DocInfo.AddNewBinData();
+        bd.Property.Type = BinDataType.Embedding;
+        bd.Property.Compress = BinDataCompress.ByStorageDefault;
+        bd.Property.State = BinDataState.NotAccess;
+        bd.BinDataId = nextIndex;
+        bd.ExtensionForEmbedding = ext;
+
+        ctx.BinDataMap[hwpxBinId] = nextIndex;
+        return nextIndex;
+    }
+
+    private static int GetOrCreateCharShape(ConvertContext ctx, string? refId)
+    {
+        if (string.IsNullOrEmpty(refId)) return 0;
+        if (ctx.CharShapeMap.TryGetValue(refId, out int existing)) return existing;
+        if (!ctx.CharStyles.TryGetValue(refId, out HwpxCharStyle? st)) return 0;
+
+        CharShapeInfo cs = ctx.HwpFile.DocInfo.AddNewCharShape();
+        cs.FaceNameIds.SetArray([0, 0, 0, 0, 0, 0, 0]);
+        cs.Ratios.SetArray([100, 100, 100, 100, 100, 100, 100]);
+        cs.CharSpaces.SetArray([0, 0, 0, 0, 0, 0, 0]);
+        cs.RelativeSizes.SetArray([100, 100, 100, 100, 100, 100, 100]);
+        cs.CharOffsets.SetArray([0, 0, 0, 0, 0, 0, 0]);
+        cs.BaseSize = st.BaseSize;
+        cs.Property.IsBold = st.Bold;
+        cs.Property.IsItalic = st.Italic;
+        cs.Property.IsStrikeLine = st.Strikeout;
+        cs.Property.UnderLineSort = st.Underline ? UnderLineSort.Bottom : UnderLineSort.None;
+        cs.CharColor.Value = (uint)(st.R | (st.G << 8) | (st.B << 16));
+        cs.ShadeColor.Value = 0xFFFFFFFFu;
+        cs.ShadowColor.Value = 0x00C0C0C0u;
+        cs.BorderFillId = 1;
+
+        int id = ctx.HwpFile.DocInfo.CharShapeList.Count - 1;
+        ctx.CharShapeMap[refId] = id;
+        return id;
+    }
+
+    private static int GetOrCreateParaShape(ConvertContext ctx, string? refId)
+    {
+        if (string.IsNullOrEmpty(refId)) return ctx.DefaultParaShapeId;
+        if (ctx.ParaShapeMap.TryGetValue(refId, out int existing)) return existing;
+        if (!ctx.ParaStyles.TryGetValue(refId, out HwpxParaStyle? st)) return ctx.DefaultParaShapeId;
+
+        ParaShapeInfo ps = ctx.HwpFile.DocInfo.AddNewParaShape();
+        ps.Property1.Alignment = st.Align;
+        ps.Property1.LineSpaceSort = LineSpaceSort.RatioForLetter;
+        ps.LineSpace = st.LineSpacePercent;
+        ps.LineSpace2 = (uint)st.LineSpacePercent;
+        ps.TopParaSpace = st.SpaceBefore;
+        ps.BottomParaSpace = st.SpaceAfter;
+        ps.BorderFillId = 1;
+
+        int id = ctx.HwpFile.DocInfo.ParaShapeList.Count - 1;
+        ctx.ParaShapeMap[refId] = id;
+        return id;
+    }
+
+    private static int GetOrCreateBorderFill(ConvertContext ctx, string? refId)
+    {
+        if (string.IsNullOrEmpty(refId)) return ctx.DefaultTableBorderFillId;
+        if (ctx.BorderFillMap.TryGetValue(refId, out int existing)) return existing;
+        if (!ctx.BorderFills.TryGetValue(refId, out HwpxBorderFillStyle? st)) return ctx.DefaultTableBorderFillId;
+
+        BorderFillInfo bf = ctx.HwpFile.DocInfo.AddNewBorderFill();
+        BorderType bt = st.HasBorder ? BorderType.Solid : BorderType.None;
+        uint bColor = st.HasBorder ? st.BorderColorBgr : 0x00808080u;
+        SetBorder(bf.LeftBorder, bt, bColor);
+        SetBorder(bf.RightBorder, bt, bColor);
+        SetBorder(bf.TopBorder, bt, bColor);
+        SetBorder(bf.BottomBorder, bt, bColor);
+        bf.DiagonalBorder.Type = BorderType.None;
+
+        if (st.HasFill)
+        {
+            bf.FillInfo.Type.HasPatternFill = true;
+            bf.FillInfo.CreatePatternFill();
+            if (bf.FillInfo.PatternFill is not null)
+            {
+                bf.FillInfo.PatternFill.PatternType = PatternType.None;
+                bf.FillInfo.PatternFill.BackColor.Value = st.FillColorBgr;
+                bf.FillInfo.PatternFill.PatternColor.Value = 0xFFFFFFFFu;
+            }
+        }
+
+        int id = ctx.HwpFile.DocInfo.BorderFillList.Count;
+        ctx.BorderFillMap[refId] = id;
+        return id;
+    }
+
+    private static int CreateDefaultTableBorderFill(HWPFile hwpFile)
+    {
+        BorderFillInfo bf = hwpFile.DocInfo.AddNewBorderFill();
+        SetBorder(bf.LeftBorder, BorderType.Solid, 0x00808080u);
+        SetBorder(bf.RightBorder, BorderType.Solid, 0x00808080u);
+        SetBorder(bf.TopBorder, BorderType.Solid, 0x00808080u);
+        SetBorder(bf.BottomBorder, BorderType.Solid, 0x00808080u);
+        bf.DiagonalBorder.Type = BorderType.None;
+        return hwpFile.DocInfo.BorderFillList.Count;
+    }
+
+    private static void SetBorder(EachBorder b, BorderType type, uint colorBgr)
+    {
+        b.Type = type;
+        b.Thickness = BorderThickness.MM0_12;
+        b.Color.Value = colorBgr;
+    }
+
+    private static void ApplySectionPageDef(Paragraph secFirstPara, XElement secRoot)
+    {
+        if (secFirstPara.ControlList is null) return;
+        ControlSectionDefine? secd = secFirstPara.ControlList.OfType<ControlSectionDefine>().FirstOrDefault();
+        if (secd?.PageDef is null) return;
+
+        XElement? pagePr = secRoot.Descendants().FirstOrDefault(e => e.Name.LocalName == "pagePr");
+        if (pagePr is null) return;
+
+        long w = long.TryParse(pagePr.Attribute("width")?.Value, out long pw) && pw > 0 ? pw : 59528L;
+        long h = long.TryParse(pagePr.Attribute("height")?.Value, out long ph) && ph > 0 ? ph : 84189L;
+        bool landscape = string.Equals(pagePr.Attribute("landscape")?.Value, "NARROWLY", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(pagePr.Attribute("landscape")?.Value, "LANDSCAPE", StringComparison.OrdinalIgnoreCase);
+
+        // In HWP 5.0 PageDef, PaperWidth/PaperHeight are always portrait dimensions; PaperDirection selects Landscape.
+        if (w > h) (w, h) = (h, w);
+
+        PageDef pd = secd.PageDef;
+        pd.PaperWidth = w;
+        pd.PaperHeight = h;
+        pd.Property.PaperDirection = landscape ? PaperDirection.Landscape : PaperDirection.Portrait;
+
+        XElement? mg = pagePr.Elements().FirstOrDefault(e => e.Name.LocalName == "margin");
+        if (mg is not null)
+        {
+            if (long.TryParse(mg.Attribute("left")?.Value, out long ml)) pd.LeftMargin = ml;
+            if (long.TryParse(mg.Attribute("right")?.Value, out long mr)) pd.RightMargin = mr;
+            if (long.TryParse(mg.Attribute("top")?.Value, out long mt)) pd.TopMargin = mt;
+            if (long.TryParse(mg.Attribute("bottom")?.Value, out long mb)) pd.BottomMargin = mb;
+            if (long.TryParse(mg.Attribute("header")?.Value, out long mh)) pd.HeaderMargin = mh;
+            if (long.TryParse(mg.Attribute("footer")?.Value, out long mf)) pd.FooterMargin = mf;
+            if (long.TryParse(mg.Attribute("gutter")?.Value, out long mgu)) pd.GutterMargin = mgu;
+        }
+    }
+
+    private static List<ZipArchiveEntry> ResolveOrderedSections(ZipArchive zip)
+    {
+        return zip.Entries
+            .Select(e => (Entry: e, Match: SectionXmlRegex().Match(e.FullName.Replace('\\', '/'))))
+            .Where(x => x.Match.Success)
+            .OrderBy(x => int.Parse(x.Match.Groups[1].Value))
+            .Select(x => x.Entry)
+            .ToList();
+    }
+
+    private static Dictionary<string, HwpxCharStyle> ReadCharStyles(ZipArchive zip)
+    {
+        var map = new Dictionary<string, HwpxCharStyle>(StringComparer.Ordinal);
+        ZipArchiveEntry? header = FindEntry(zip, "Contents/header.xml");
+        if (header is null) return map;
+        try
+        {
+            using Stream s = header.Open();
+            XDocument doc = XDocument.Load(s);
+            foreach (XElement cp in doc.Descendants().Where(e => e.Name.LocalName == "charPr"))
+            {
+                string? id = cp.Attribute("id")?.Value;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                int height = int.TryParse(cp.Attribute("height")?.Value, out int h) && h > 0 ? h : 1000;
+                bool bold = cp.Elements().Any(e => e.Name.LocalName == "bold");
+                bool italic = cp.Elements().Any(e => e.Name.LocalName == "italic");
+                XElement? ul = cp.Elements().FirstOrDefault(e => e.Name.LocalName == "underline");
+                bool underline = ul is not null && !string.Equals(ul.Attribute("type")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
+                XElement? so = cp.Elements().FirstOrDefault(e => e.Name.LocalName == "strikeout");
+                bool strikeout = so is not null && !string.Equals(so.Attribute("shape")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
+                TryParseRgb(cp.Attribute("textColor")?.Value, out byte r, out byte g, out byte b);
+                map[id] = new HwpxCharStyle(bold, italic, underline, strikeout, height, r, g, b);
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static Dictionary<string, HwpxParaStyle> ReadParaStyles(ZipArchive zip)
+    {
+        var map = new Dictionary<string, HwpxParaStyle>(StringComparer.Ordinal);
+        ZipArchiveEntry? header = FindEntry(zip, "Contents/header.xml");
+        if (header is null) return map;
+        try
+        {
+            using Stream s = header.Open();
+            XDocument doc = XDocument.Load(s);
+            foreach (XElement pp in doc.Descendants().Where(e => e.Name.LocalName == "paraPr"))
+            {
+                string? id = pp.Attribute("id")?.Value;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                Alignment align = pp.Elements().FirstOrDefault(e => e.Name.LocalName == "align")?.Attribute("horizontal")?.Value?.ToUpperInvariant() switch
+                {
+                    "CENTER" => Alignment.Center,
+                    "RIGHT" => Alignment.Right,
+                    "LEFT" => Alignment.Left,
+                    "DISTRIBUTE" => Alignment.Divide,
+                    _ => Alignment.Justify
+                };
+
+                int lsVal = 160;
+                XElement? ls = pp.Descendants().FirstOrDefault(e => e.Name.LocalName == "lineSpacing");
+                if (ls is not null && int.TryParse(ls.Attribute("value")?.Value, out int v) && v > 0)
+                    lsVal = Math.Clamp(v, 50, 500);
+
+                int prev = 0, next = 0;
+                XElement? mg = pp.Descendants().FirstOrDefault(e => e.Name.LocalName == "margin");
+                if (mg is not null)
+                {
+                    int.TryParse(mg.Elements().FirstOrDefault(e => e.Name.LocalName == "prev")?.Attribute("value")?.Value, out prev);
+                    int.TryParse(mg.Elements().FirstOrDefault(e => e.Name.LocalName == "next")?.Attribute("value")?.Value, out next);
+                }
+                map[id] = new HwpxParaStyle(align, lsVal, Math.Max(0, prev), Math.Max(0, next));
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static Dictionary<string, HwpxBorderFillStyle> ReadBorderFills(ZipArchive zip)
+    {
+        var map = new Dictionary<string, HwpxBorderFillStyle>(StringComparer.Ordinal);
+        ZipArchiveEntry? header = FindEntry(zip, "Contents/header.xml");
+        if (header is null) return map;
+        try
+        {
+            using Stream s = header.Open();
+            XDocument doc = XDocument.Load(s);
+            foreach (XElement bf in doc.Descendants().Where(e => e.Name.LocalName == "borderFill"))
+            {
+                string? id = bf.Attribute("id")?.Value;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                XElement? left = bf.Elements().FirstOrDefault(e => e.Name.LocalName == "leftBorder");
+                bool hasBorder = left is not null && !string.Equals(left.Attribute("type")?.Value, "NONE", StringComparison.OrdinalIgnoreCase);
+                uint borderBgr = 0x00808080u;
+                if (hasBorder && TryParseRgb(left?.Attribute("color")?.Value, out byte br, out byte bg, out byte bb))
+                    borderBgr = (uint)(br | (bg << 8) | (bb << 16));
+
+                XElement? winBrush = bf.Descendants().FirstOrDefault(e => e.Name.LocalName == "winBrush");
+                bool hasFill = false;
+                uint fillBgr = 0xFFFFFFFFu;
+                if (winBrush is not null && TryParseRgb(winBrush.Attribute("faceColor")?.Value, out byte fr, out byte fg, out byte fb))
+                {
+                    if (!(fr == 255 && fg == 255 && fb == 255))
+                    {
+                        hasFill = true;
+                        fillBgr = (uint)(fr | (fg << 8) | (fb << 16));
+                    }
+                }
+                map[id] = new HwpxBorderFillStyle(hasBorder, borderBgr, hasFill, fillBgr);
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static Dictionary<string, string> ReadBinItemPaths(ZipArchive zip)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ZipArchiveEntry? hpf = FindEntry(zip, "Contents/content.hpf");
+        if (hpf is not null)
+        {
+            try
+            {
+                using Stream s = hpf.Open();
+                XDocument doc = XDocument.Load(s);
+                foreach (XElement item in doc.Descendants().Where(e => e.Name.LocalName == "item"))
+                {
+                    string? id = item.Attribute("id")?.Value;
+                    string? href = item.Attribute("href")?.Value;
+                    if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(href))
+                        map[id] = href.Replace('\\', '/');
+                }
+            }
+            catch { }
+        }
+        foreach (ZipArchiveEntry e in zip.Entries)
+        {
+            string norm = e.FullName.Replace('\\', '/');
+            if (norm.StartsWith("BinData/", StringComparison.OrdinalIgnoreCase))
+                map.TryAdd(Path.GetFileNameWithoutExtension(norm), norm);
+        }
+        return map;
+    }
+
+    private static ZipArchiveEntry? FindEntry(ZipArchive zip, string path) =>
+        zip.Entries.FirstOrDefault(e => string.Equals(e.FullName.Replace('\\', '/'), path, StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryParseRgb(string? raw, out byte r, out byte g, out byte b)
+    {
+        r = g = b = 0;
+        if (string.IsNullOrWhiteSpace(raw) || string.Equals(raw, "none", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string clean = raw.Trim().TrimStart('#');
+        if (clean.Length == 8) clean = clean[2..];
+        if (clean.Length != 6) return false;
+        return byte.TryParse(clean[..2], NumberStyles.HexNumber, null, out r)
+               && byte.TryParse(clean[2..4], NumberStyles.HexNumber, null, out g)
+               && byte.TryParse(clean[4..6], NumberStyles.HexNumber, null, out b);
+    }
+
+    private static string SanitizeText(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return string.Empty;
+        return input.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Replace("\t", "    ");
     }
 }
