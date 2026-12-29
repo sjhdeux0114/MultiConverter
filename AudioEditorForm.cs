@@ -110,6 +110,7 @@ public sealed class AudioEditorForm : Form
 
         BuildLayout();
         WireEvents();
+        WindowBoundsStore.Attach(this, nameof(AudioEditorForm));
         UpdateVideoPanelVisibility();
         UpdateSelectedTrackControls();
         UpdateTitle();

@@ -92,6 +92,11 @@ public static class MediaConverter
             return await ConvertAudioFfmpegAsync(ffmpeg, item.FullPath, outPath, targetFmt, ct);
         }
 
+        if (item.MediaType == MediaType.Document)
+        {
+            return await DocumentConverter.ConvertHwpxAsync(item.FullPath, outPath, targetFmt, ct);
+        }
+
         return new ConversionResult(false, null, "지원하지 않는 파일 형식입니다");
     }
 

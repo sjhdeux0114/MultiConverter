@@ -74,6 +74,7 @@ public sealed class MainForm : Form
 
         BuildLayout();
         WireEvents();
+        WindowBoundsStore.Attach(this, nameof(MainForm));
         UpdateUiState();
     }
 
@@ -192,10 +193,11 @@ public sealed class MainForm : Form
         _emptyOverlay.ForeColor = Color.FromArgb(100, 116, 139);
         _emptyOverlay.Font = new Font("Segoe UI", 10.5f, FontStyle.Regular);
         _emptyOverlay.Text =
-            "이미지, 사운드, PDF 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
+            "이미지, 사운드, PDF, HWPX 파일을 여기에 드래그 앤 드롭하세요\r\n\r\n" +
             "• 이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO...) 포맷 변환 및 여러 장을 1개의 PDF로 병합\r\n" +
             "• PDF → 여러 장의 JPG / PNG / WEBP 이미지로 페이지별 변환\r\n" +
-            "• 사운드(MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WMA...) 일괄 변환";
+            "• 사운드(MP3, WAV, FLAC, OGG, M4A, AAC, OPUS, WMA...) 일괄 변환\r\n" +
+            "• 문서(HWPX) → HWP / DOCX 변환";
         _emptyOverlay.AllowDrop = true;
         gridHost.Controls.Add(_emptyOverlay);
         _emptyOverlay.BringToFront();
@@ -784,12 +786,14 @@ public sealed class MainForm : Form
         if (_isConverting) return;
         using var dlg = new OpenFileDialog
         {
-            Title = "변환할 이미지, 사운드 또는 PDF 파일 선택 (다중 선택 가능)",
+            Title = "변환할 이미지, 사운드, PDF 또는 HWPX 파일 선택 (다중 선택 가능)",
             Multiselect = true,
             Filter =
-                "지원 파일 (이미지 · 사운드 · PDF)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.pdf;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
+                "지원 파일 (이미지 · 사운드 · PDF · HWPX)|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.pdf;*.hwpx;*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif|" +
                 "이미지 파일|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.avif;*.tga;*.psd|" +
+                "문서 파일 (PDF · HWPX)|*.pdf;*.hwpx|" +
                 "PDF 파일|*.pdf|" +
+                "HWPX 파일|*.hwpx|" +
                 "사운드 파일|*.mp3;*.wav;*.flac;*.ogg;*.m4a;*.aac;*.wma;*.opus;*.aiff;*.aif;*.amr;*.ac3|" +
                 "모든 파일 (*.*)|*.*"
         };
@@ -843,7 +847,7 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(
                 this,
-                "지원하지 않는 파일 형식입니다.\n이미지(PNG, JPG, WEBP, BMP, GIF, TIFF, ICO 등), PDF, 또는 사운드(MP3, WAV, FLAC, OGG, M4A, OPUS 등) 파일을 선택해 주세요.",
+                "지원하지 않는 파일 형식입니다.\n이미지(PNG, JPG, WEBP 등), PDF, HWPX, 또는 사운드(MP3, WAV, FLAC 등) 파일을 선택해 주세요.",
                 "알림",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -861,6 +865,7 @@ public sealed class MainForm : Form
             MediaType.Image => "이미지",
             MediaType.Audio => "사운드",
             MediaType.Pdf => "PDF",
+            MediaType.Document => "문서",
             _ => "기타"
         };
         row.Cells[ColFileName].Value = item.FileName;
@@ -934,6 +939,7 @@ public sealed class MainForm : Form
                 MediaType.Image => (Color.FromArgb(219, 234, 254), Color.FromArgb(29, 78, 216), "이미지"),
                 MediaType.Audio => (Color.FromArgb(243, 232, 255), Color.FromArgb(126, 34, 206), "사운드"),
                 MediaType.Pdf => (Color.FromArgb(254, 226, 226), Color.FromArgb(185, 28, 28), "PDF"),
+                MediaType.Document => (Color.FromArgb(209, 250, 229), Color.FromArgb(4, 120, 87), "문서"),
                 _ => (Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105), "기타")
             };
 
@@ -1343,11 +1349,15 @@ public sealed class MainForm : Form
         int imgCount = _items.Count(i => i.MediaType == MediaType.Image);
         int audCount = _items.Count(i => i.MediaType == MediaType.Audio);
         int pdfCount = _items.Count(i => i.MediaType == MediaType.Pdf);
+        int docCount = _items.Count(i => i.MediaType == MediaType.Document);
 
-        string engineInfo = _hasFfmpeg ? "엔진: 네이티브 GDI+ · Windows PDF · FFmpeg" : "엔진: 네이티브 GDI+ · Windows PDF (사운드/WEBP는 FFmpeg 필요)";
+        string hwpTag = DocumentConverter.HasHancomOffice() ? " · 한글 COM" : "";
+        string engineInfo = _hasFfmpeg
+            ? $"엔진: 네이티브 GDI+ · Windows PDF · FFmpeg{hwpTag}"
+            : $"엔진: 네이티브 GDI+ · Windows PDF{hwpTag} (사운드/WEBP는 FFmpeg 필요)";
         _lblStatus.Text = _items.Count == 0
             ? $"변환할 파일을 추가하세요  ·  {engineInfo}"
-            : $"총 {_items.Count}개 (이미지 {imgCount}, 사운드 {audCount}, PDF {pdfCount})  ·  {engineInfo}";
+            : $"총 {_items.Count}개 (이미지 {imgCount}, 사운드 {audCount}, PDF {pdfCount}, 문서 {docCount})  ·  {engineInfo}";
 
         if (!_isConverting)
         {

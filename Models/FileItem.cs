@@ -5,7 +5,8 @@ public enum MediaType
     Unknown = 0,
     Image,
     Audio,
-    Pdf
+    Pdf,
+    Document
 }
 
 public enum ConversionStatus
@@ -33,11 +34,17 @@ public static class FormatCatalog
         "JPG", "PNG", "WEBP"
     ];
 
+    public static readonly string[] DocumentOutputFormats =
+    [
+        "HWP", "DOCX"
+    ];
+
     public static string[] GetOutputFormats(MediaType type) => type switch
     {
         MediaType.Image => ImageOutputFormats,
         MediaType.Audio => AudioOutputFormats,
         MediaType.Pdf => PdfOutputFormats,
+        MediaType.Document => DocumentOutputFormats,
         _ => []
     };
 }

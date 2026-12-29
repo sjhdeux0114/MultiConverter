@@ -211,6 +211,42 @@ internal static class Program
             double bouncedDur = await AudioEditorService.ProbeDurationAsync(bouncedMp3);
             if (bouncedDur < 0.6) return 64;
 
+            // 12. Test HWPX detection and built-in native HWPX -> DOCX conversion
+            string sampleHwpx = Path.Combine(tempDir, "sample.hwpx");
+            WriteSampleHwpx(sampleHwpx);
+            var docItem = MediaDetector.InspectFile(sampleHwpx);
+            if (docItem is null || docItem.MediaType != MediaType.Document || docItem.TargetFormat != "HWP")
+                return 70;
+
+            string outDocx = Path.Combine(tempDir, "sample.docx");
+            var docxRes = DocumentConverter.ConvertHwpxToDocxNative(sampleHwpx, outDocx);
+            if (!docxRes.Success || !File.Exists(outDocx) || new FileInfo(outDocx).Length == 0)
+                return 71;
+
+            using (var docxZip = System.IO.Compression.ZipFile.OpenRead(outDocx))
+            {
+                var docXmlEntry = docxZip.GetEntry("word/document.xml");
+                if (docXmlEntry is null) return 72;
+                using var sr = new StreamReader(docXmlEntry.Open());
+                string xmlText = sr.ReadToEnd();
+                if (!xmlText.Contains("안녕하세요") || !xmlText.Contains("셀1"))
+                    return 73;
+            }
+
+            // 13. If sample hwpx_complete_guide.hwpx exists in cwd, verify end-to-end conversion
+            string realSample = Path.Combine(Environment.CurrentDirectory, "hwpx_complete_guide.hwpx");
+            if (File.Exists(realSample))
+            {
+                string realOut = Path.Combine(tempDir, "hwpx_complete_guide.docx");
+                var realRes = DocumentConverter.ConvertHwpxToDocxNative(realSample, realOut);
+                if (!realRes.Success || !File.Exists(realOut) || new FileInfo(realOut).Length == 0)
+                    return 74;
+                using var realZip = System.IO.Compression.ZipFile.OpenRead(realOut);
+                var realDocEntry = realZip.GetEntry("word/document.xml");
+                if (realDocEntry is null) return 75;
+                _ = System.Xml.Linq.XDocument.Load(realDocEntry.Open());
+            }
+
             return 0;
         }
         finally
@@ -248,5 +284,35 @@ internal static class Program
             short sample = (short)(Math.Sin(2 * Math.PI * 440.0 * i / sampleRate) * 12000);
             bw.Write(sample);
         }
+    }
+
+    private static void WriteSampleHwpx(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        using var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create);
+        var entry = zip.CreateEntry("Contents/section0.xml");
+        using var sw = new StreamWriter(entry.Open());
+        sw.Write("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"
+                    xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+              <hp:p>
+                <hp:run><hp:t>안녕하세요 HWPX 테스트</hp:t></hp:run>
+              </hp:p>
+              <hp:p>
+                <hp:run>
+                  <hp:tbl>
+                    <hp:tr>
+                      <hp:tc>
+                        <hp:subList>
+                          <hp:p><hp:run><hp:t>셀1</hp:t></hp:run></hp:p>
+                        </hp:subList>
+                      </hp:tc>
+                    </hp:tr>
+                  </hp:tbl>
+                </hp:run>
+              </hp:p>
+            </hs:sec>
+            """);
     }
 }
