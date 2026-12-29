@@ -245,6 +245,16 @@ internal static class Program
                 var realDocEntry = realZip.GetEntry("word/document.xml");
                 if (realDocEntry is null) return 75;
                 _ = System.Xml.Linq.XDocument.Load(realDocEntry.Open());
+
+                string realHwp = Path.Combine(tempDir, "hwpx_complete_guide.hwp");
+                var realHwpRes = DocumentConverter.ConvertHwpxToHwpNative(realSample, realHwp);
+                if (!realHwpRes.Success || !File.Exists(realHwp) || new FileInfo(realHwp).Length < 512)
+                    return 76;
+                byte[] magic = new byte[4];
+                using (var hfs = File.OpenRead(realHwp))
+                    hfs.ReadExactly(magic);
+                if (magic[0] != 0xD0 || magic[1] != 0xCF || magic[2] != 0x11 || magic[3] != 0xE0)
+                    return 77;
             }
 
             return 0;

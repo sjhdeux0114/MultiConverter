@@ -61,7 +61,25 @@ public static partial class DocumentConverter
             return await Task.Run(() => ConvertHwpxToDocxNative(srcPath, outPath), ct);
         }
 
-        // All other conversions involving HWP/DOCX use Hancom Office COM when available
+        // HWPX -> HWP: built-in pure .NET HWP 5.0 writer (zero dependency on hwp.exe / no R6025 crash)
+        if (sourceExtUpper == "HWPX" && targetFmtUpper == "HWP")
+        {
+            return await Task.Run(() => ConvertHwpxToHwpNative(srcPath, outPath), ct);
+        }
+
+        // DOCX -> HWP: prefer Hancom COM if available, otherwise fallback to built-in native HWP 5.0 writer
+        if (sourceExtUpper == "DOCX" && targetFmtUpper == "HWP")
+        {
+            if (HasHancomOffice())
+            {
+                ConversionResult comRes = await RunOnStaAsync(() => ConvertViaHancomCom(srcPath, "OOXML", outPath, "HWP"), ct);
+                if (comRes.Success && File.Exists(outPath) && new FileInfo(outPath).Length > 0)
+                    return comRes;
+            }
+            return await Task.Run(() => ConvertDocxToHwpNative(srcPath, outPath), ct);
+        }
+
+        // All other conversions involving HWP input require Hancom Office COM
         if (!HasHancomOffice())
         {
             return new ConversionResult(
@@ -182,6 +200,141 @@ public static partial class DocumentConverter
             if (hwpObj is not null)
             {
                 try { Marshal.FinalReleaseComObject(hwpObj); } catch { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Built-in zero-dependency HWPX -> HWP 5.0 converter (paragraphs and table text).
+    /// Never launches hwp.exe.
+    /// </summary>
+    public static ConversionResult ConvertHwpxToHwpNative(string hwpxPath, string hwpPath)
+    {
+        try
+        {
+            if (!File.Exists(hwpxPath))
+                return new ConversionResult(false, null, "원본 HWPX 파일을 찾을 수 없습니다.");
+
+            var paragraphs = new List<string>();
+            using (var srcZip = ZipFile.OpenRead(hwpxPath))
+            {
+                var sections = srcZip.Entries
+                    .Select(e => (Entry: e, Match: SectionXmlRegex().Match(e.FullName.Replace('\\', '/'))))
+                    .Where(x => x.Match.Success)
+                    .OrderBy(x => int.Parse(x.Match.Groups[1].Value))
+                    .Select(x => x.Entry)
+                    .ToList();
+
+                if (sections.Count == 0)
+                    return new ConversionResult(false, null, "유효한 HWPX 섹션(section*.xml)을 찾을 수 없습니다.");
+
+                foreach (ZipArchiveEntry entry in sections)
+                {
+                    using Stream s = entry.Open();
+                    XDocument secDoc = XDocument.Load(s);
+                    XElement? root = secDoc.Root;
+                    if (root is null) continue;
+
+                    foreach (XElement p in root.Elements().Where(e => e.Name.LocalName == "p"))
+                        CollectHwpxParagraphText(p, paragraphs);
+                }
+            }
+
+            NativeHwpWriter.WriteHwp5FromParagraphs(hwpPath, paragraphs);
+            return new ConversionResult(true, hwpPath, null);
+        }
+        catch (Exception ex)
+        {
+            TryDelete(hwpPath);
+            return new ConversionResult(false, null, $"HWPX → HWP 변환 실패: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Built-in zero-dependency DOCX -> HWP 5.0 converter fallback (paragraphs and table text).
+    /// </summary>
+    public static ConversionResult ConvertDocxToHwpNative(string docxPath, string hwpPath)
+    {
+        try
+        {
+            if (!File.Exists(docxPath))
+                return new ConversionResult(false, null, "원본 DOCX 파일을 찾을 수 없습니다.");
+
+            var paragraphs = new List<string>();
+            using (var srcZip = ZipFile.OpenRead(docxPath))
+            {
+                ZipArchiveEntry? docEntry = FindEntry(srcZip, "word/document.xml");
+                if (docEntry is null)
+                    return new ConversionResult(false, null, "유효한 DOCX 본문(word/document.xml)을 찾을 수 없습니다.");
+
+                using Stream s = docEntry.Open();
+                XDocument doc = XDocument.Load(s);
+                foreach (XElement p in doc.Descendants(W + "p"))
+                {
+                    string text = string.Concat(p.Descendants(W + "t").Select(t => t.Value));
+                    paragraphs.Add(text);
+                }
+            }
+
+            NativeHwpWriter.WriteHwp5FromParagraphs(hwpPath, paragraphs);
+            return new ConversionResult(true, hwpPath, null);
+        }
+        catch (Exception ex)
+        {
+            TryDelete(hwpPath);
+            return new ConversionResult(false, null, $"DOCX → HWP 변환 실패: {ex.Message}");
+        }
+    }
+
+    private static void CollectHwpxParagraphText(XElement hwpxP, List<string> output)
+    {
+        var sb = new StringBuilder();
+        var nestedTables = new List<XElement>();
+
+        foreach (XElement run in hwpxP.Elements().Where(e => e.Name.LocalName == "run"))
+        {
+            foreach (XElement child in run.Elements())
+            {
+                if (child.Name.LocalName == "t")
+                {
+                    foreach (XNode node in child.Nodes())
+                    {
+                        if (node is XText txt)
+                            sb.Append(txt.Value);
+                        else if (node is XElement el && el.Name.LocalName == "tab")
+                            sb.Append('\t');
+                        else if (node is XElement br && br.Name.LocalName == "lineBreak")
+                            sb.Append(' ');
+                    }
+                }
+                else if (child.Name.LocalName == "tbl")
+                {
+                    nestedTables.Add(child);
+                }
+            }
+        }
+
+        if (sb.Length > 0 || nestedTables.Count == 0)
+            output.Add(sb.ToString());
+
+        foreach (XElement tbl in nestedTables)
+        {
+            foreach (XElement tr in tbl.Elements().Where(e => e.Name.LocalName == "tr"))
+            {
+                var rowCells = new List<string>();
+                foreach (XElement tc in tr.Elements().Where(e => e.Name.LocalName == "tc"))
+                {
+                    var cellTexts = new List<string>();
+                    XElement? subList = tc.Elements().FirstOrDefault(e => e.Name.LocalName == "subList");
+                    if (subList is not null)
+                    {
+                        foreach (XElement cellP in subList.Elements().Where(e => e.Name.LocalName == "p"))
+                            CollectHwpxParagraphText(cellP, cellTexts);
+                    }
+                    rowCells.Add(string.Join(" ", cellTexts.Where(c => !string.IsNullOrWhiteSpace(c))));
+                }
+                if (rowCells.Count > 0)
+                    output.Add(string.Join("\t", rowCells));
             }
         }
     }

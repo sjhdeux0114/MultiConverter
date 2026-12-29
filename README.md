@@ -14,7 +14,9 @@
   - **창 크기 · 위치 · 최대화 상태 자동 기억** (다음 실행 시 그대로 복원, 모니터 변경 시 안전 보정)
 - **문서 변환 (`HWPX` ↔ `HWP` ↔ `DOCX`)**
   - **`HWPX` → `DOCX`**: 별도 오피스 없이 내장 순수 .NET OWPML → OOXML 변환기로 즉시 변환 (단락, 줄바꿈, 탭, 문자 서식, 표/`colSpan`, 삽입 이미지 보존)
-  - **`HWPX` → `HWP` / `HWP` ↔ `DOCX` / `DOCX` ↔ `HWPX`**: 한컴오피스 한글 COM(`HWPFrame.HwpObject`)으로 변환 (`HWP → DOCX`는 임시 HWPX 경유 후 내장 변환기 사용)
+  - **`HWPX` → `HWP`**: 별도 한글 프로그램 없이 내장 순수 .NET HWP 5.0 작성기로 즉시 변환 (단락·표 텍스트 보존, 구버전 한글 `R6025` 크래시 없음)
+  - **`DOCX` → `HWP`**: 한컴오피스 한글 COM 우선 사용, 없거나 실패 시 내장 HWP 5.0 작성기로 자동 폴백
+  - **`HWP` → `DOCX` / `HWPX`**: 한컴오피스 한글 COM(`HWPFrame.HwpObject`) 사용
 - **오디오 멀티트랙 편집기 (모던 다크 스튜디오 UI)**
   - **구간 편집 & 멀티트랙 배치**: 타임라인 클립 드래그로 시작 위치 이동, 양끝 핸들로 자르기(Trim)
   - **곡선형 페이드 인/아웃 (`qsin`)**: `Ctrl` + 클립 왼쪽/오른쪽 끝 드래그로 부드러운 페이드 조절
@@ -41,7 +43,7 @@
 | :--- | :--- | :--- |
 | **이미지** | PNG, JPG/JPEG, WEBP, BMP, GIF, TIFF, ICO, HEIC/HEIF, AVIF, TGA, PSD, DDS, JP2, JXL, QOI 등 | `JPG`, `PNG`, `WEBP`, `BMP`, `GIF`, `TIFF`, `ICO`, `AVIF`, **`PDF` (여러 장 병합)** |
 | **PDF** | PDF | `JPG`, `PNG`, `WEBP` (페이지별 분할 출력) |
-| **문서** | HWPX, HWP, DOCX | `HWP`, `DOCX`, `HWPX` *(HWP/DOCX 입력 및 HWP/HWPX 출력은 한컴오피스 필요)* |
+| **문서** | HWPX, HWP, DOCX | `HWP`, `DOCX`, `HWPX` *(`HWPX → DOCX/HWP`는 한글 불필요, `HWP` 입력은 한컴오피스 필요)* |
 | **사운드** | MP3, WAV, FLAC, OGG, M4A, AAC, WMA, OPUS, AIFF, AMR, AC3, MKA, APE 등 | `MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`, `WMA` |
 
 ---
