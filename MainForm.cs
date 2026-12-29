@@ -63,6 +63,10 @@ public sealed class MainForm : Form
     {
         _hasFfmpeg = !string.IsNullOrEmpty(MediaConverter.FindFfmpegPath());
 
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+
         Text = "MultiConverter - 이미지 · 사운드 · PDF 일괄 변환기";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1160, 690);
@@ -74,8 +78,53 @@ public sealed class MainForm : Form
 
         BuildLayout();
         WireEvents();
+        ResumeLayout(false);
+        PerformLayout();
         WindowBoundsStore.Attach(this, nameof(MainForm));
         UpdateUiState();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        ApplyDpiScaling();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ApplyDpiScaling();
+    }
+
+    private void ApplyDpiScaling()
+    {
+        int rowH = ModernTheme.Scale(this, 42);
+        int headerH = ModernTheme.Scale(this, 34);
+
+        _grid.RowTemplate.Height = rowH;
+        foreach (DataGridViewRow row in _grid.Rows)
+            row.Height = rowH;
+        _grid.ColumnHeadersHeight = headerH;
+
+        if (_grid.Columns.Count > ColRemove)
+        {
+            _grid.Columns[ColType].Width = ModernTheme.Scale(this, 78);
+            _grid.Columns[ColType].MinimumWidth = ModernTheme.Scale(this, 72);
+            _grid.Columns[ColFileName].MinimumWidth = ModernTheme.Scale(this, 150);
+            _grid.Columns[ColOutputName].MinimumWidth = ModernTheme.Scale(this, 160);
+            _grid.Columns[ColOriginal].Width = ModernTheme.Scale(this, 118);
+            _grid.Columns[ColOriginal].MinimumWidth = ModernTheme.Scale(this, 96);
+            _grid.Columns[ColTargetFormat].Width = ModernTheme.Scale(this, 108);
+            _grid.Columns[ColTargetFormat].MinimumWidth = ModernTheme.Scale(this, 96);
+            _grid.Columns[ColStatus].Width = ModernTheme.Scale(this, 156);
+            _grid.Columns[ColStatus].MinimumWidth = ModernTheme.Scale(this, 115);
+            _grid.Columns[ColRemove].Width = ModernTheme.Scale(this, 40);
+            _grid.Columns[ColRemove].MinimumWidth = ModernTheme.Scale(this, 36);
+        }
+
+        ModernTheme.EnsureControlTextsFit(this);
+        PerformLayout();
+        _grid.Invalidate();
     }
 
     private void BuildLayout()
@@ -115,14 +164,14 @@ public sealed class MainForm : Form
         };
 
         StylePrimaryButton(_btnAddFiles, "+ 파일 추가", 104);
-        StyleAccentButton(_btnMergePdf, "이미지 → PDF 병합", 142);
+        StyleAccentButton(_btnMergePdf, "이미지 → PDF 병합", 150);
         StyleSecondaryButton(_btnAudioEditor, "오디오 편집기", 112);
-        StyleSecondaryButton(_btnFileTime, "날짜 / 속성 변경", 124);
+        StyleSecondaryButton(_btnFileTime, "날짜 / 속성 변경", 128);
         StyleSecondaryButton(_btnMoveUp, "▲", 34);
         _btnMoveUp.Margin = new Padding(0, 0, 4, 0);
         StyleSecondaryButton(_btnMoveDown, "▼", 34);
-        StyleSecondaryButton(_btnClearDone, "완료 비우기", 92);
-        StyleSecondaryButton(_btnClearAll, "전체 비우기", 92);
+        StyleSecondaryButton(_btnClearDone, "완료 비우기", 96);
+        StyleSecondaryButton(_btnClearAll, "전체 비우기", 96);
         _toolTip.SetToolTip(_btnMergePdf, "목록의 모든 이미지를 현재 순서대로 하나의 PDF 파일로 합칩니다.");
         _toolTip.SetToolTip(_btnAudioEditor, "구간 편집, 볼륨, EQ, 페이드인/아웃, 멀티트랙 합성 및 참조 동영상 싱크 편집기를 엽니다.");
         _toolTip.SetToolTip(_btnFileTime, "파일의 만든 날짜, 수정한 날짜, 액세스한 날짜 및 속성을 일괄 변경합니다.");
@@ -140,7 +189,7 @@ public sealed class MainForm : Form
         };
 
         _comboBatchAudio.DropDownStyle = ComboBoxStyle.DropDownList;
-        _comboBatchAudio.Width = 96;
+        _comboBatchAudio.Width = 104;
         _comboBatchAudio.Margin = new Padding(4, 3, 0, 0);
         _comboBatchAudio.Items.Add("개별 유지");
         _comboBatchAudio.Items.AddRange(FormatCatalog.AudioOutputFormats);
@@ -155,7 +204,7 @@ public sealed class MainForm : Form
         };
 
         _comboBatchImage.DropDownStyle = ComboBoxStyle.DropDownList;
-        _comboBatchImage.Width = 96;
+        _comboBatchImage.Width = 104;
         _comboBatchImage.Margin = new Padding(4, 3, 0, 0);
         _comboBatchImage.Items.Add("개별 유지");
         _comboBatchImage.Items.AddRange(FormatCatalog.ImageOutputFormats);
@@ -943,8 +992,15 @@ public sealed class MainForm : Form
                 _ => (Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105), "기타")
             };
 
-            int pillW = 54;
-            int pillH = 22;
+            using var boldFont = new Font(Font, FontStyle.Bold);
+            Size badgeTextSize = TextRenderer.MeasureText(
+                label,
+                boldFont,
+                Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            int pillW = Math.Max(ModernTheme.Scale(_grid, 56), badgeTextSize.Width + ModernTheme.Scale(_grid, 16));
+            int pillH = Math.Max(ModernTheme.Scale(_grid, 22), badgeTextSize.Height + ModernTheme.Scale(_grid, 6));
+            int pillRadius = Math.Min(pillH / 2, ModernTheme.Scale(_grid, 10));
             var rect = new Rectangle(
                 e.CellBounds.X + (e.CellBounds.Width - pillW) / 2,
                 e.CellBounds.Y + (e.CellBounds.Height - pillH) / 2,
@@ -953,21 +1009,20 @@ public sealed class MainForm : Form
 
             var oldSmoothing = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = CreateRoundedRect(rect, 10))
+            using (var path = CreateRoundedRect(rect, pillRadius))
             using (var brush = new SolidBrush(bg))
             {
                 g.FillPath(brush, path);
             }
             g.SmoothingMode = oldSmoothing;
 
-            using var boldFont = new Font(Font, FontStyle.Bold);
             TextRenderer.DrawText(
                 g,
                 label,
                 boldFont,
                 rect,
                 fg,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 
             e.Handled = true;
             return;

@@ -96,6 +96,10 @@ public sealed class AudioEditorForm : Form
 
     public AudioEditorForm(IEnumerable<string>? initialAudioFiles = null)
     {
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+
         Text = "오디오 멀티트랙 편집기 - MultiConverter";
         StartPosition = FormStartPosition.CenterParent;
         Size = new Size(1220, 720);
@@ -110,6 +114,8 @@ public sealed class AudioEditorForm : Form
 
         BuildLayout();
         WireEvents();
+        ResumeLayout(false);
+        PerformLayout();
         WindowBoundsStore.Attach(this, nameof(AudioEditorForm));
         UpdateVideoPanelVisibility();
         UpdateSelectedTrackControls();
@@ -123,6 +129,20 @@ public sealed class AudioEditorForm : Form
                 Shown += async (_, _) => await AddFilesAsync(files);
             }
         }
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        ModernTheme.EnsureControlTextsFit(this);
+        PerformLayout();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ModernTheme.EnsureControlTextsFit(this);
+        PerformLayout();
     }
 
     private void LoadAppIcon()

@@ -66,6 +66,91 @@ public static class ModernTheme
         return path;
     }
 
+    public static float GetDpiScale(Control? control)
+    {
+        int dpi = control?.DeviceDpi ?? 96;
+        return dpi > 0 ? dpi / 96f : 1f;
+    }
+
+    public static int Scale(Control? control, int logicalPx) =>
+        (int)Math.Round(logicalPx * GetDpiScale(control));
+
+    public static int Scale(int dpi, int logicalPx) =>
+        (int)Math.Round(logicalPx * (dpi > 0 ? dpi / 96f : 1f));
+
+    /// <summary>
+    /// Ensures a button is wide and tall enough for its rendered text at the current DPI.
+    /// </summary>
+    public static void EnsureButtonFitsText(Button btn, int horizontalPadLogical = 22, int verticalPadLogical = 8)
+    {
+        if (string.IsNullOrEmpty(btn.Text) || btn.Dock is DockStyle.Fill or DockStyle.Top or DockStyle.Bottom)
+            return;
+
+        Size measured = TextRenderer.MeasureText(
+            btn.Text,
+            btn.Font,
+            Size.Empty,
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+
+        int padH = Scale(btn, horizontalPadLogical) + btn.Padding.Horizontal;
+        int padV = Scale(btn, verticalPadLogical) + btn.Padding.Vertical;
+        int minW = measured.Width + padH;
+        int minH = measured.Height + padV;
+
+        if (btn.Width < minW)
+            btn.Width = minW;
+        if (btn.Height < minH)
+            btn.Height = minH;
+    }
+
+    /// <summary>
+    /// Ensures a DropDownList ComboBox is wide enough to display its longest item plus the dropdown button.
+    /// </summary>
+    public static void EnsureComboFitsItems(ComboBox combo, int extraArrowLogical = 34)
+    {
+        if (combo.Dock is DockStyle.Fill or DockStyle.Top or DockStyle.Bottom || combo.Items.Count == 0)
+            return;
+
+        int maxTextWidth = 0;
+        foreach (object? item in combo.Items)
+        {
+            string? text = item?.ToString();
+            if (string.IsNullOrEmpty(text)) continue;
+            Size measured = TextRenderer.MeasureText(
+                text,
+                combo.Font,
+                Size.Empty,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            if (measured.Width > maxTextWidth)
+                maxTextWidth = measured.Width;
+        }
+
+        int minW = maxTextWidth + Scale(combo, extraArrowLogical);
+        if (combo.Width < minW)
+            combo.Width = minW;
+    }
+
+    /// <summary>
+    /// Recursively ensures buttons and ComboBoxes fit their text at the current DPI without clipping.
+    /// </summary>
+    public static void EnsureControlTextsFit(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            if (child is ModernButton mb)
+            {
+                EnsureButtonFitsText(mb);
+            }
+            else if (child is ComboBox cb && cb.DropDownStyle == ComboBoxStyle.DropDownList)
+            {
+                EnsureComboFitsItems(cb);
+            }
+
+            if (child.HasChildren)
+                EnsureControlTextsFit(child);
+        }
+    }
+
     public static void StyleRoundedButton(Button btn, string text, int width, int height,
         Color back, Color hover, Color fore, Color? border = null, int radius = 7, bool bold = false)
     {
@@ -166,7 +251,10 @@ public sealed class ModernButton : Button
         Color parentBg = Parent?.BackColor ?? Color.White;
         g.Clear(parentBg);
 
+        if (Width <= 1 || Height <= 1) return;
+
         Rectangle rect = new(0, 0, Width - 1, Height - 1);
+        int scaledRadius = ModernTheme.Scale(this, CornerRadius);
         Color fill = !Enabled
             ? Color.FromArgb(120, NormalColor)
             : _pressed
@@ -175,7 +263,7 @@ public sealed class ModernButton : Button
                     ? HoverColor
                     : NormalColor;
 
-        using (var path = ModernTheme.CreateRoundedRect(rect, CornerRadius))
+        using (var path = ModernTheme.CreateRoundedRect(rect, scaledRadius))
         {
             using (var brush = new SolidBrush(fill))
                 g.FillPath(brush, path);
@@ -188,14 +276,14 @@ public sealed class ModernButton : Button
         }
 
         Color textColor = Enabled ? ForeColor : Color.FromArgb(160, ForeColor);
-        TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+        TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
             (TextAlign switch
             {
                 ContentAlignment.MiddleLeft => TextFormatFlags.Left,
                 ContentAlignment.MiddleRight => TextFormatFlags.Right,
                 _ => TextFormatFlags.HorizontalCenter
             });
-        Rectangle textRect = new(Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Vertical);
+        Rectangle textRect = new(Padding.Left, Padding.Top, Math.Max(0, Width - Padding.Horizontal), Math.Max(0, Height - Padding.Vertical));
         TextRenderer.DrawText(g, Text, Font, textRect, textColor, flags);
     }
 }

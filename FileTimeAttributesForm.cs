@@ -62,6 +62,10 @@ public sealed class FileTimeAttributesForm : Form
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList() ?? [];
 
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+
         Text = "파일 날짜 / 속성 변경";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -77,12 +81,28 @@ public sealed class FileTimeAttributesForm : Form
 
         BuildLayout();
         WireEvents();
+        ResumeLayout(false);
+        PerformLayout();
 
         // Automatically restore last-used settings
         FileTimeSettings last = FileTimeSettingsStore.LoadLast();
         ApplySettingsToUi(last);
         UpdateTargetInfo();
         UpdateControlStates();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        UI.ModernTheme.EnsureControlTextsFit(this);
+        PerformLayout();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        UI.ModernTheme.EnsureControlTextsFit(this);
+        PerformLayout();
     }
 
     private void LoadAppIcon()
