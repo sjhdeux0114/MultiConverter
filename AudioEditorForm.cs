@@ -34,11 +34,14 @@ public sealed class AudioEditorForm : Form
     private const int MaxUndoSteps = 3;
     private readonly List<string> _undoStack = [];
     private readonly Dictionary<Guid, float[]> _waveformCache = [];
+    private string? _copiedTrackJson;
+    private float[]? _copiedTrackPeaks;
     private bool _isInspectorExpanded;
 
     // Top toolbar
     private readonly Button _btnAddTrack = new ModernButton();
     private readonly Button _btnLoadVideo = new ModernButton();
+    private readonly Button _btnInsertSilence = new ModernButton();
     private readonly Button _btnOpenProject = new ModernButton();
     private readonly Button _btnSaveProject = new ModernButton();
     private readonly Button _btnUndo = new ModernButton();
@@ -203,6 +206,7 @@ public sealed class AudioEditorForm : Form
         };
         StylePrimaryButton(_btnAddTrack, "+ 트랙 추가", 98);
         StyleAccentButton(_btnLoadVideo, "🎬 동영상", 94);
+        StyleSecondaryButton(_btnInsertSilence, "무음 넣기", 82);
         StyleSecondaryButton(_btnOpenProject, "열기", 56);
         StyleSecondaryButton(_btnSaveProject, "저장", 56);
         StyleSecondaryButton(_btnUndo, "↩", 34);
@@ -222,13 +226,14 @@ public sealed class AudioEditorForm : Form
         StyleSecondaryButton(_btnZoomIn, "+", 30);
 
         _toolTip.SetToolTip(_btnUndo, "실행 취소 (Ctrl+Z, 최대 3단계)");
+        _toolTip.SetToolTip(_btnInsertSilence, "지정한 위치에 원하는 시간만큼 무음(Silence)을 삽입합니다");
         _toolTip.SetToolTip(_btnLoadVideo, "싱크 확인용 참조 동영상을 불러옵니다 (재생 전용)");
         _toolTip.SetToolTip(_btnPlayPause, "재생 / 일시정지 (Space)");
         _toolTip.SetToolTip(_btnZoomOut, "타임라인 축소 (Ctrl + 휠)");
         _toolTip.SetToolTip(_btnZoomIn, "타임라인 확대 (Ctrl + 휠)");
 
         leftFlow.Controls.AddRange([
-            _btnAddTrack, _btnLoadVideo, _btnOpenProject, _btnSaveProject, _btnUndo,
+            _btnAddTrack, _btnLoadVideo, _btnInsertSilence, _btnOpenProject, _btnSaveProject, _btnUndo,
             _btnJumpStart, _btnPlayPause, _btnStop, _lblTime, _btnZoomOut, _btnZoomIn
         ]);
 
@@ -607,6 +612,7 @@ public sealed class AudioEditorForm : Form
     {
         _btnAddTrack.Click += async (_, _) => await OnAddTrackDialogAsync();
         _btnLoadVideo.Click += async (_, _) => await OnLoadVideoDialogAsync();
+        _btnInsertSilence.Click += (_, _) => ShowInsertSilenceDialog(_timeline.PlayheadSeconds, _timeline.SelectedTrackId);
         _btnRemoveVideo.Click += (_, _) => OnRemoveVideo();
         _btnOpenProject.Click += async (_, _) => await OnOpenProjectAsync();
         _btnSaveProject.Click += (_, _) => OnSaveProject();
@@ -646,6 +652,9 @@ public sealed class AudioEditorForm : Form
             UpdateTimeLabel();
         };
         _timeline.TrackRemoveRequested += id => RemoveTrack(id);
+        _timeline.TrackCopyRequested += id => CopyTrackToClipboard(id);
+        _timeline.TrackPasteRequested += sec => PasteTrackFromClipboard(sec);
+        _timeline.SilenceInsertRequested += (trackId, sec) => ShowInsertSilenceDialog(sec, trackId);
         _timeline.VideoRemoveRequested += OnRemoveVideo;
         _timeline.VideoTrimChanged += () =>
         {
@@ -764,6 +773,21 @@ public sealed class AudioEditorForm : Form
                 PerformUndo();
                 return;
             }
+            if (e.Control && e.KeyCode == Keys.C && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
+            {
+                if (_timeline.SelectedTrackId is Guid copyId)
+                {
+                    e.SuppressKeyPress = true;
+                    CopyTrackToClipboard(copyId);
+                }
+                return;
+            }
+            if (e.Control && e.KeyCode == Keys.V && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
+            {
+                e.SuppressKeyPress = true;
+                PasteTrackFromClipboard(_timeline.PlayheadSeconds);
+                return;
+            }
             if (e.KeyCode == Keys.Space && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
             {
                 e.SuppressKeyPress = true;
@@ -851,6 +875,7 @@ public sealed class AudioEditorForm : Form
                 TrimEndSeconds = duration > 0 ? duration : 1.0,
                 OffsetSeconds = 0,
                 Volume = 1.0,
+                LaneIndex = _project.GetLaneCount(),
                 WaveformPeaks = peaks
             };
             _project.Tracks.Add(track);
@@ -1139,6 +1164,7 @@ public sealed class AudioEditorForm : Form
 
         PushUndoSnapshot();
         _project.Tracks.Remove(target);
+        _project.CompactEmptyLanes();
         if (_timeline.SelectedTrackId == id)
             _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
 
@@ -1187,12 +1213,19 @@ public sealed class AudioEditorForm : Form
 
             foreach (AudioTrack t in restored.Tracks)
             {
-                if (_waveformCache.TryGetValue(t.Id, out float[]? cached))
+                if (t.IsSilence)
+                {
+                    t.IsMissingFile = false;
+                    t.WaveformPeaks = AudioEditorService.CreateSilencePeaks();
+                }
+                else if (_waveformCache.TryGetValue(t.Id, out float[]? cached))
                     t.WaveformPeaks = cached;
                 t.NormalizeRanges();
             }
 
             _project = restored;
+            _project.EnsureLaneIndices();
+            _project.CompactEmptyLanes();
             _timeline.Project = _project;
             if (_timeline.SelectedTrackId is Guid sid && !_project.Tracks.Any(t => t.Id == sid))
                 _timeline.SelectedTrackId = _project.Tracks.FirstOrDefault()?.Id;
@@ -1216,6 +1249,180 @@ public sealed class AudioEditorForm : Form
             _lblStatus.Text = $"실행 취소됨 (남은 횟수: {_undoStack.Count}/{MaxUndoSteps})";
         }
         catch { }
+    }
+
+    private void ShowInsertSilenceDialog(double defaultAtSeconds, Guid? preferredTrackId)
+    {
+        if (_project.Tracks.Count == 0)
+        {
+            MessageBox.Show(this, "먼저 오디오 트랙을 추가하세요.", "무음 넣기", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        AudioTrack? targetTrack = preferredTrackId is Guid pid
+            ? _project.Tracks.FirstOrDefault(t => t.Id == pid)
+            : GetSelectedTrack();
+
+        using var dlg = new Form
+        {
+            Text = "무음(Silence) 넣기",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(340, 210),
+            BackColor = ModernTheme.DarkSurface,
+            ForeColor = ModernTheme.DarkText,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+        ModernTheme.ApplyDarkTitleBar(dlg, true);
+
+        var lblAt = new Label
+        {
+            Text = "삽입 위치 (초):",
+            Location = new Point(20, 22),
+            AutoSize = true,
+            ForeColor = ModernTheme.DarkTextSub
+        };
+        var numAt = new NumericUpDown
+        {
+            Location = new Point(150, 18),
+            Width = 160,
+            DecimalPlaces = 2,
+            Increment = 0.5m,
+            Minimum = 0m,
+            Maximum = 36000m,
+            Value = (decimal)Math.Clamp(defaultAtSeconds, 0.0, 36000.0),
+            BackColor = ModernTheme.DarkElevated,
+            ForeColor = ModernTheme.DarkText
+        };
+
+        var lblDur = new Label
+        {
+            Text = "무음 길이 (초):",
+            Location = new Point(20, 58),
+            AutoSize = true,
+            ForeColor = ModernTheme.DarkTextSub
+        };
+        var numDur = new NumericUpDown
+        {
+            Location = new Point(150, 54),
+            Width = 160,
+            DecimalPlaces = 2,
+            Increment = 0.5m,
+            Minimum = 0.05m,
+            Maximum = 3600m,
+            Value = 2.00m,
+            BackColor = ModernTheme.DarkElevated,
+            ForeColor = ModernTheme.DarkText
+        };
+
+        var radSelected = new RadioButton
+        {
+            Text = targetTrack is not null ? $"선택 트랙만 ({targetTrack.DisplayName})" : "선택 트랙만 (선택 없음)",
+            Location = new Point(20, 96),
+            Width = 300,
+            AutoEllipsis = true,
+            ForeColor = ModernTheme.DarkText,
+            Enabled = targetTrack is not null,
+            Checked = targetTrack is not null
+        };
+        var radAll = new RadioButton
+        {
+            Text = "모든 트랙 (전체 뒤로 밀기)",
+            Location = new Point(20, 122),
+            Width = 300,
+            ForeColor = ModernTheme.DarkText,
+            Checked = targetTrack is null
+        };
+
+        var btnOk = new ModernButton();
+        StylePrimaryButton(btnOk, "무음 넣기", 96, 32);
+        btnOk.Location = new Point(132, 162);
+        btnOk.DialogResult = DialogResult.OK;
+
+        var btnCancel = new ModernButton();
+        StyleSecondaryButton(btnCancel, "취소", 74, 32);
+        btnCancel.Location = new Point(236, 162);
+        btnCancel.DialogResult = DialogResult.Cancel;
+
+        dlg.Controls.AddRange([lblAt, numAt, lblDur, numDur, radSelected, radAll, btnOk, btnCancel]);
+        dlg.AcceptButton = btnOk;
+        dlg.CancelButton = btnCancel;
+
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        double atSec = (double)numAt.Value;
+        double silenceSec = (double)numDur.Value;
+        Guid? onlyId = radSelected.Checked && targetTrack is not null ? targetTrack.Id : null;
+
+        PushUndoSnapshot();
+        var (shifted, split, created) = AudioEditorService.InsertSilence(_project, atSec, silenceSec, onlyId);
+        foreach (AudioTrack t in created)
+        {
+            if (t.WaveformPeaks.Length > 0)
+                _waveformCache[t.Id] = t.WaveformPeaks;
+        }
+
+        _timeline.RefreshTimeline();
+        if (created.Count > 0)
+            _timeline.SelectedTrackId = created[0].Id;
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+        MarkDirty();
+        _lblStatus.Text =
+            $"{AudioEditorService.FormatTime(atSec)} 위치에 무음 {silenceSec:0.##}초 삽입 완료 (이동 {shifted} · 분할 {split})";
+    }
+
+    private void CopyTrackToClipboard(Guid trackId)
+    {
+        AudioTrack? track = _project.Tracks.FirstOrDefault(t => t.Id == trackId);
+        if (track is null) return;
+
+        _copiedTrackJson = JsonSerializer.Serialize(track);
+        _copiedTrackPeaks = track.WaveformPeaks.Length > 0 ? track.WaveformPeaks : null;
+        _lblStatus.Text = $"복사됨: {track.DisplayName} (Ctrl+V로 현재 플레이헤드 위치에 붙여넣기)";
+    }
+
+    private void PasteTrackFromClipboard(double atSeconds)
+    {
+        if (string.IsNullOrEmpty(_copiedTrackJson))
+        {
+            _lblStatus.Text = "복사된 파형이 없습니다. 먼저 트랙을 선택하고 Ctrl+C를 누르세요.";
+            return;
+        }
+
+        AudioTrack? clone = JsonSerializer.Deserialize<AudioTrack>(_copiedTrackJson);
+        if (clone is null) return;
+
+        PushUndoSnapshot();
+        clone.Id = Guid.NewGuid();
+        clone.OffsetSeconds = Math.Max(0.0, atSeconds);
+        clone.WaveformPeaks = clone.IsSilence
+            ? AudioEditorService.CreateSilencePeaks()
+            : (_copiedTrackPeaks ?? []);
+        clone.IsMissingFile = !clone.IsSilence && (string.IsNullOrWhiteSpace(clone.FilePath) || !File.Exists(clone.FilePath));
+        clone.NormalizeRanges();
+
+        if (clone.WaveformPeaks.Length > 0)
+            _waveformCache[clone.Id] = clone.WaveformPeaks;
+
+        int selIdx = _timeline.SelectedTrackId is Guid sid
+            ? _project.Tracks.FindIndex(t => t.Id == sid)
+            : -1;
+        clone.LaneIndex = selIdx >= 0 ? Math.Max(0, _project.Tracks[selIdx].LaneIndex) : _project.GetLaneCount();
+        int insertIdx = selIdx >= 0 ? selIdx + 1 : _project.Tracks.Count;
+        _project.Tracks.Insert(insertIdx, clone);
+        _project.EnsureLaneIndices();
+
+        _timeline.SelectedTrackId = clone.Id;
+        _timeline.RefreshTimeline();
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+        MarkDirty();
+        _lblStatus.Text = $"붙여넣기 완료: {clone.DisplayName} (시작 {AudioEditorService.FormatTime(clone.OffsetSeconds)})";
     }
 
     private void UpdateUndoButtonState()

@@ -430,6 +430,134 @@ public static partial class AudioEditorService
         }
     }
 
+    public static float[] CreateSilencePeaks(int count = 64) => new float[Math.Max(2, count)];
+
+    /// <summary>
+    /// Inserts silence of <paramref name="silenceSeconds"/> at timeline position <paramref name="atSeconds"/>.
+    /// Clips starting at or after <paramref name="atSeconds"/> are shifted right; clips spanning it are split non-destructively.
+    /// A visible silence clip (flat waveform) is also inserted into the timeline.
+    /// When <paramref name="targetTrackId"/> is specified, only that track is modified; otherwise all non-missing tracks are processed.
+    /// </summary>
+    public static (int ShiftedCount, int SplitCount, List<AudioTrack> CreatedTracks) InsertSilence(
+        AudioProject project,
+        double atSeconds,
+        double silenceSeconds,
+        Guid? targetTrackId = null)
+    {
+        var createdTracks = new List<AudioTrack>();
+        if (silenceSeconds <= 0.001)
+            return (0, 0, createdTracks);
+
+        project.EnsureLaneIndices();
+        atSeconds = Math.Max(0.0, atSeconds);
+        int shifted = 0;
+        int split = 0;
+        int insertSilenceAt = -1;
+        int silenceLane = targetTrackId is Guid tid
+            ? (project.Tracks.FirstOrDefault(t => t.Id == tid)?.LaneIndex ?? 0)
+            : 0;
+        const double eps = 0.005;
+
+        for (int i = project.Tracks.Count - 1; i >= 0; i--)
+        {
+            AudioTrack track = project.Tracks[i];
+            if (track.IsMissingFile) continue;
+            if (targetTrackId.HasValue && track.Id != targetTrackId.Value) continue;
+
+            track.NormalizeRanges();
+            double start = track.OffsetSeconds;
+            double end = track.TimelineEnd;
+
+            if (atSeconds <= start + eps)
+            {
+                track.OffsetSeconds = start + silenceSeconds;
+                if (insertSilenceAt < 0 || i < insertSilenceAt)
+                    insertSilenceAt = i;
+                shifted++;
+            }
+            else if (atSeconds < end - eps)
+            {
+                if (track.IsSilence)
+                {
+                    // Extend existing silence clip in place instead of splitting silence into pieces
+                    track.SourceDuration += silenceSeconds;
+                    track.TrimEndSeconds = track.SourceDuration;
+                    track.DisplayName = $"무음 ({track.ClipDuration:0.##}초)";
+                    track.NormalizeRanges();
+                    insertSilenceAt = -2; // Already represented as a silence clip
+                    split++;
+                    continue;
+                }
+
+                double splitOffsetInClip = atSeconds - start;
+                double splitSourcePos = track.TrimStartSeconds + splitOffsetInClip;
+                double origTrimEnd = track.TrimEndSeconds > 0 ? track.TrimEndSeconds : track.SourceDuration;
+
+                var secondPart = new AudioTrack
+                {
+                    Id = Guid.NewGuid(),
+                    FilePath = track.FilePath,
+                    DisplayName = track.DisplayName,
+                    SourceDuration = track.SourceDuration,
+                    OffsetSeconds = atSeconds + silenceSeconds,
+                    TrimStartSeconds = splitSourcePos,
+                    TrimEndSeconds = origTrimEnd,
+                    Volume = track.Volume,
+                    FadeInSeconds = 0.0,
+                    FadeOutSeconds = track.FadeOutSeconds,
+                    EqBand1Db = track.EqBand1Db,
+                    EqBand2Db = track.EqBand2Db,
+                    EqBand3Db = track.EqBand3Db,
+                    EqBand4Db = track.EqBand4Db,
+                    EqBand5Db = track.EqBand5Db,
+                    IsMuted = track.IsMuted,
+                    IsSolo = track.IsSolo,
+                    IsFromReferenceVideo = track.IsFromReferenceVideo,
+                    LaneIndex = track.LaneIndex,
+                    WaveformPeaks = track.WaveformPeaks
+                };
+                secondPart.NormalizeRanges();
+
+                track.TrimEndSeconds = splitSourcePos;
+                track.FadeOutSeconds = 0.0;
+                track.NormalizeRanges();
+
+                project.Tracks.Insert(i + 1, secondPart);
+                createdTracks.Add(secondPart);
+                insertSilenceAt = i + 1;
+                silenceLane = track.LaneIndex;
+                split++;
+            }
+        }
+
+        if (insertSilenceAt != -2)
+        {
+            var silenceTrack = new AudioTrack
+            {
+                Id = Guid.NewGuid(),
+                FilePath = string.Empty,
+                DisplayName = $"무음 ({silenceSeconds:0.##}초)",
+                SourceDuration = silenceSeconds,
+                OffsetSeconds = atSeconds,
+                TrimStartSeconds = 0.0,
+                TrimEndSeconds = silenceSeconds,
+                Volume = 1.0,
+                IsSilence = true,
+                LaneIndex = Math.Max(0, silenceLane),
+                WaveformPeaks = CreateSilencePeaks()
+            };
+            silenceTrack.NormalizeRanges();
+
+            int idx = insertSilenceAt >= 0
+                ? Math.Clamp(insertSilenceAt, 0, project.Tracks.Count)
+                : project.Tracks.Count;
+            project.Tracks.Insert(idx, silenceTrack);
+            createdTracks.Insert(0, silenceTrack);
+        }
+
+        return (shifted, split, createdTracks);
+    }
+
     public static string FormatTime(double seconds)
     {
         if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)

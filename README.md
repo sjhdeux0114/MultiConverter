@@ -18,7 +18,9 @@
   - **`HWP` → `HWPX` / `DOCX`**: 내장 순수 .NET HWP 5.0 리더 (`HwpLibSharp`, 단락·서식·표·이미지·가로/세로 섹션 보존)
   - **`DOCX` → `HWP` / `HWPX`**: 내장 순수 .NET 변환 파이프라인 (한글 미설치 환경에서도 즉시 동작)
 - **오디오 멀티트랙 편집기 (모던 다크 스튜디오 UI)**
-  - **구간 편집 & 멀티트랙 배치**: 타임라인 클립 드래그로 시작 위치 이동, 양끝 핸들로 자르기(Trim)
+  - **구간 편집 & 멀티트랙 배치**: 타임라인 클립 드래그로 시작 위치 이동, **위/아래 드래그로 다른 트랙으로 이동 (한 트랙 내 여러 클립 배치 및 겹치기 허용)**, 양끝 핸들로 자르기(Trim)
+  - **무음(Silence) 넣기**: 지정한 위치에 원하는 길이(초)만큼 비파괴 무음 클립(평탄 파형) 삽입 — 툴바 `무음 넣기` 버튼 또는 클립 우클릭 메뉴 (선택 트랙만 / 전체 트랙 밀기)
+  - **클립 복사 / 붙여넣기 (`Ctrl+C` / `Ctrl+V`)**: 선택한 파형 클립(볼륨·페이드·5밴드 EQ·트림·무음 포함)을 현재 플레이헤드 위치에 붙여넣기
   - **곡선형 페이드 인/아웃 (`qsin`)**: `Ctrl` + 클립 왼쪽/오른쪽 끝 드래그로 부드러운 페이드 조절
   - **트랙별 인라인 볼륨 슬라이더 (0~200%)**, 마스터 볼륨, 뮤트(M)/솔로(S)
   - **5밴드 EQ** (`60Hz`, `230Hz`, `910Hz`, `3.6kHz`, `14kHz`) 및 프리셋 지원
@@ -59,7 +61,7 @@
 
 ## 다운로드 및 설치
 
-- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.5.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
+- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.6.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
 
 ---
 
@@ -69,7 +71,7 @@
 ```bat
 build_installer.bat
 ```
-빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.5.0.exe`가 생성됩니다.
+빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.6.0.exe`가 생성됩니다.
 
 ### 단일 실행 파일(Single-File EXE) 빌드
 ```bat

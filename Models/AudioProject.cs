@@ -45,6 +45,10 @@ public sealed class AudioTrack
     public bool IsMuted { get; set; }
     public bool IsSolo { get; set; }
     public bool IsFromReferenceVideo { get; set; }
+    public bool IsSilence { get; set; }
+
+    /// <summary>Visual lane (row) index on the timeline. Multiple clips may share a lane and overlap. -1 means auto-assign.</summary>
+    public int LaneIndex { get; set; } = -1;
 
     /// <summary>Relative path saved inside project JSON for portability.</summary>
     public string? RelativePath { get; set; }
@@ -154,11 +158,47 @@ public sealed class AudioProject
 
     public IReadOnlyList<AudioTrack> GetActiveTracks()
     {
-        bool anySolo = Tracks.Any(t => t.IsSolo && !t.IsMissingFile && File.Exists(t.FilePath));
+        bool anySolo = Tracks.Any(t => t.IsSolo && !t.IsSilence && !t.IsMissingFile && File.Exists(t.FilePath));
         return Tracks
-            .Where(t => !t.IsMissingFile && File.Exists(t.FilePath) && t.ClipDuration > 0.01)
+            .Where(t => !t.IsSilence && !t.IsMissingFile && File.Exists(t.FilePath) && t.ClipDuration > 0.01)
             .Where(t => anySolo ? t.IsSolo : !t.IsMuted)
             .ToList();
+    }
+
+    public void EnsureLaneIndices()
+    {
+        if (Tracks.Count == 0) return;
+        if (Tracks.Any(t => t.LaneIndex < 0))
+        {
+            for (int i = 0; i < Tracks.Count; i++)
+            {
+                if (Tracks[i].LaneIndex < 0)
+                    Tracks[i].LaneIndex = i;
+            }
+        }
+    }
+
+    public int GetLaneCount()
+    {
+        EnsureLaneIndices();
+        return Tracks.Count == 0 ? 0 : Tracks.Max(t => Math.Max(0, t.LaneIndex)) + 1;
+    }
+
+    public List<AudioTrack> GetTracksInLane(int laneIndex)
+    {
+        EnsureLaneIndices();
+        return Tracks.Where(t => t.LaneIndex == laneIndex).ToList();
+    }
+
+    public void CompactEmptyLanes()
+    {
+        EnsureLaneIndices();
+        var used = Tracks.Select(t => t.LaneIndex).Distinct().OrderBy(x => x).ToList();
+        var map = new Dictionary<int, int>();
+        for (int i = 0; i < used.Count; i++)
+            map[used[i]] = i;
+        foreach (AudioTrack t in Tracks)
+            t.LaneIndex = map[t.LaneIndex];
     }
 }
 
@@ -230,6 +270,16 @@ public static class AudioProjectStore
 
         foreach (AudioTrack track in project.Tracks)
         {
+            if (track.IsSilence)
+            {
+                track.IsMissingFile = false;
+                if (string.IsNullOrWhiteSpace(track.DisplayName))
+                    track.DisplayName = $"무음 ({track.SourceDuration:0.##}초)";
+                track.WaveformPeaks = new float[64];
+                track.NormalizeRanges();
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
             {
                 if (!string.IsNullOrEmpty(projDir) && !string.IsNullOrEmpty(track.RelativePath))
@@ -246,6 +296,9 @@ public static class AudioProjectStore
             track.IsMissingFile = string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath);
             track.NormalizeRanges();
         }
+
+        project.EnsureLaneIndices();
+        project.CompactEmptyLanes();
 
         if (string.IsNullOrWhiteSpace(project.ExportFormat))
             project.ExportFormat = "MP3";

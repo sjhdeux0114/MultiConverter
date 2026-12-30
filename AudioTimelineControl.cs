@@ -38,7 +38,8 @@ public sealed class AudioTimelineControl : Control
         FadeOut,
         TrackVolume,
         VideoTrimStart,
-        ScrubPlayhead
+        ScrubPlayhead,
+        ReorderTrack
     }
 
     private AudioProject _project = new();
@@ -55,7 +56,10 @@ public sealed class AudioTimelineControl : Control
     private double _dragOrigTrimStart;
     private double _dragOrigTrimEnd;
     private double _dragOrigFade;
+    private int _dropTargetIndex = -1;
     private double _videoContextMenuSec;
+    private Guid? _audioContextTrackId;
+    private double _audioContextMenuSec;
 
     private List<Bitmap> _videoThumbnails = [];
     private readonly ContextMenuStrip _videoContextMenu = new();
@@ -65,6 +69,13 @@ public sealed class AudioTimelineControl : Control
     private readonly ToolStripMenuItem _miTrimEndToPlayhead = new("플레이헤드 위치부터 뒷부분 삭제");
     private readonly ToolStripMenuItem _miResetVideoTrim = new("자르기 전체 복원 (원본 길이)");
     private readonly ToolStripMenuItem _miRemoveVideo = new("영상 제거");
+
+    private readonly ContextMenuStrip _audioContextMenu = new();
+    private readonly ToolStripMenuItem _miCopyAudioTrack = new("복사 (Ctrl+C)");
+    private readonly ToolStripMenuItem _miPasteAudioTrack = new("여기에 붙여넣기 (Ctrl+V)");
+    private readonly ToolStripMenuItem _miSilenceAtClick = new("이 위치에 무음 넣기...");
+    private readonly ToolStripMenuItem _miSilenceAtPlayhead = new("플레이헤드 위치에 무음 넣기...");
+    private readonly ToolStripMenuItem _miRemoveAudioTrack = new("이 클립 삭제");
 
     private readonly HScrollBar _hScroll = new();
     private readonly VScrollBar _vScroll = new();
@@ -81,6 +92,9 @@ public sealed class AudioTimelineControl : Control
     public event Action? EditStarting;
     public event Action? TrackModified;
     public event Action<Guid>? TrackRemoveRequested;
+    public event Action<Guid>? TrackCopyRequested;
+    public event Action<double>? TrackPasteRequested;
+    public event Action<Guid, double>? SilenceInsertRequested;
     public event Action? VideoRemoveRequested;
     public event Action? VideoTrimChanged;
     public event Action<double>? PlayheadSeeked;
@@ -140,6 +154,42 @@ public sealed class AudioTimelineControl : Control
         _miTrimEndToPlayhead.Click += (_, _) => ApplyVideoTrimEnd(_project.ReferenceVideoTrimStartSeconds + _playheadSeconds);
         _miResetVideoTrim.Click += (_, _) => ApplyVideoTrimReset();
         _miRemoveVideo.Click += (_, _) => VideoRemoveRequested?.Invoke();
+
+        _audioContextMenu.BackColor = ModernTheme.DarkElevated;
+        _audioContextMenu.ForeColor = ModernTheme.DarkText;
+        _audioContextMenu.ShowImageMargin = false;
+        _audioContextMenu.Items.AddRange([
+            _miCopyAudioTrack,
+            _miPasteAudioTrack,
+            new ToolStripSeparator(),
+            _miSilenceAtClick,
+            _miSilenceAtPlayhead,
+            new ToolStripSeparator(),
+            _miRemoveAudioTrack
+        ]);
+        foreach (ToolStripItem item in _audioContextMenu.Items)
+            item.ForeColor = ModernTheme.DarkText;
+        _miCopyAudioTrack.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                TrackCopyRequested?.Invoke(id);
+        };
+        _miPasteAudioTrack.Click += (_, _) => TrackPasteRequested?.Invoke(_audioContextMenuSec);
+        _miSilenceAtClick.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                SilenceInsertRequested?.Invoke(id, _audioContextMenuSec);
+        };
+        _miSilenceAtPlayhead.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                SilenceInsertRequested?.Invoke(id, _playheadSeconds);
+        };
+        _miRemoveAudioTrack.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                TrackRemoveRequested?.Invoke(id);
+        };
     }
 
     public void SetVideoThumbnails(List<Bitmap> thumbnails)
@@ -199,6 +249,7 @@ public sealed class AudioTimelineControl : Control
         {
             ClearVideoThumbnails();
             _videoContextMenu.Dispose();
+            _audioContextMenu.Dispose();
             _fontBold.Dispose();
             _fontSmall.Dispose();
             _fontSmallBold.Dispose();
@@ -336,7 +387,7 @@ public sealed class AudioTimelineControl : Control
             _scrollX = 0;
         }
 
-        int totalPxH = _project.Tracks.Count * LaneHeight;
+        int totalPxH = _project.GetLaneCount() * LaneHeight;
         bool needV = totalPxH > contentH;
         _vScroll.Visible = needV;
         if (needV)
@@ -446,34 +497,48 @@ public sealed class AudioTimelineControl : Control
         var lanesArea = new Rectangle(0, LanesTop, Width - (_vScroll.Visible ? _vScroll.Width : 0), content.Height);
         g.SetClip(lanesArea);
 
-        bool anySolo = _project.Tracks.Any(t => t.IsSolo && !t.IsMissingFile);
+        bool anySolo = _project.Tracks.Any(t => t.IsSolo && !t.IsSilence && !t.IsMissingFile);
+        int laneCount = _project.GetLaneCount();
 
-        for (int i = 0; i < _project.Tracks.Count; i++)
+        for (int lane = 0; lane < laneCount; lane++)
         {
-            AudioTrack track = _project.Tracks[i];
-            int y = LanesTop + i * LaneHeight - _scrollY;
+            List<AudioTrack> laneTracks = _project.GetTracksInLane(lane);
+            if (laneTracks.Count == 0) continue;
+
+            int y = LanesTop + lane * LaneHeight - _scrollY;
             if (y + LaneHeight < LanesTop || y > lanesArea.Bottom) continue;
 
-            bool isSelected = track.Id == _selectedTrackId;
-            bool isAudible = !track.IsMissingFile && (anySolo ? track.IsSolo : !track.IsMuted);
+            bool laneHasSelected = laneTracks.Any(t => t.Id == _selectedTrackId);
+            AudioTrack headerTrack = laneTracks.FirstOrDefault(t => t.Id == _selectedTrackId && !t.IsSilence)
+                ?? laneTracks.FirstOrDefault(t => !t.IsSilence)
+                ?? laneTracks[0];
 
             // Lane background
-            Color laneBg = isSelected
+            Color laneBg = laneHasSelected
                 ? Color.FromArgb(26, 35, 54)
-                : (i % 2 == 0 ? Color.FromArgb(18, 21, 30) : Color.FromArgb(21, 25, 35));
+                : (lane % 2 == 0 ? Color.FromArgb(18, 21, 30) : Color.FromArgb(21, 25, 35));
             using (var lb = new SolidBrush(laneBg))
                 g.FillRectangle(lb, HeaderWidth, y, content.Width, LaneHeight);
 
             using (var gridPen = new Pen(Color.FromArgb(35, 41, 56)))
                 g.DrawLine(gridPen, 0, y + LaneHeight - 1, lanesArea.Right, y + LaneHeight - 1);
 
-            // Header
-            DrawTrackHeader(g, track, i, isSelected);
+            // Header (shows lane number and representative track info)
+            DrawTrackHeader(g, headerTrack, lane, laneHasSelected, laneTracks.Count);
 
-            // Clip
+            // Draw all clips in this lane (unselected first, selected on top so overlaps look clean)
             var prevClip = g.Clip;
             g.SetClip(new Rectangle(HeaderWidth, y, content.Width, LaneHeight));
-            DrawTrackClip(g, track, i, isSelected, isAudible);
+            foreach (AudioTrack clipTrack in laneTracks.Where(t => t.Id != _selectedTrackId))
+            {
+                bool isAudible = !clipTrack.IsMissingFile && (anySolo ? clipTrack.IsSolo : !clipTrack.IsMuted);
+                DrawTrackClip(g, clipTrack, lane, isSelected: false, isAudible);
+            }
+            foreach (AudioTrack clipTrack in laneTracks.Where(t => t.Id == _selectedTrackId))
+            {
+                bool isAudible = !clipTrack.IsMissingFile && (anySolo ? clipTrack.IsSolo : !clipTrack.IsMuted);
+                DrawTrackClip(g, clipTrack, lane, isSelected: true, isAudible);
+            }
             g.Clip = prevClip;
         }
 
@@ -483,6 +548,17 @@ public sealed class AudioTimelineControl : Control
         {
             using var phPen = new Pen(ModernTheme.AccentRose, 2f);
             g.DrawLine(phPen, phX, RulerHeight, phX, lanesArea.Bottom);
+        }
+
+        // Drop insertion indicator when dragging a track up/down to reorder
+        if (_dropTargetIndex >= 0 && _dropTargetIndex != _dragTrackIndex && _dragTrackIndex >= 0)
+        {
+            int insertLineIndex = _dropTargetIndex > _dragTrackIndex ? _dropTargetIndex + 1 : _dropTargetIndex;
+            int dy = LanesTop + insertLineIndex * LaneHeight - _scrollY;
+            using var dropPen = new Pen(Color.FromArgb(56, 189, 248), 3f);
+            g.DrawLine(dropPen, 0, dy, lanesArea.Right, dy);
+            using var dotBrush = new SolidBrush(Color.FromArgb(56, 189, 248));
+            g.FillEllipse(dotBrush, 4, dy - 4, 8, 8);
         }
 
         g.Clip = oldClip;
@@ -626,7 +702,7 @@ public sealed class AudioTimelineControl : Control
         g.Clip = oldClip;
     }
 
-    private void DrawTrackHeader(Graphics g, AudioTrack track, int index, bool isSelected)
+    private void DrawTrackHeader(Graphics g, AudioTrack track, int index, bool isSelected, int clipCount = 1)
     {
         Rectangle hdr = GetTrackHeaderRect(index);
         Color accent = TrackPalette[index % TrackPalette.Length];
@@ -635,11 +711,14 @@ public sealed class AudioTimelineControl : Control
             g.FillRectangle(bg, hdr.X, hdr.Y, hdr.Width - 1, hdr.Height - 1);
 
         // Left color stripe
-        using (var stripe = new SolidBrush(track.IsMissingFile ? ModernTheme.AccentRose : accent))
+        Color silenceColor = Color.FromArgb(100, 116, 139);
+        using (var stripe = new SolidBrush(track.IsMissingFile ? ModernTheme.AccentRose : (track.IsSilence ? silenceColor : accent)))
             g.FillRectangle(stripe, hdr.X, hdr.Y, 4, hdr.Height - 1);
 
         // Track title
-        string title = $"{index + 1}. {track.DisplayName}";
+        string title = clipCount > 1
+            ? $"{index + 1}. {track.DisplayName} ({clipCount})"
+            : $"{index + 1}. {track.DisplayName}";
         TextRenderer.DrawText(
             g,
             title,
@@ -707,7 +786,9 @@ public sealed class AudioTimelineControl : Control
         Rectangle clip = GetClipRect(track, index);
         Color baseColor = track.IsMissingFile
             ? Color.FromArgb(220, 38, 38)
-            : TrackPalette[index % TrackPalette.Length];
+            : track.IsSilence
+                ? Color.FromArgb(100, 116, 139)
+                : TrackPalette[index % TrackPalette.Length];
 
         Color fill = isAudible
             ? Color.FromArgb(isSelected ? 78 : 54, baseColor)
@@ -822,6 +903,13 @@ public sealed class AudioTimelineControl : Control
         int visRight = Math.Min(Width, clip.Right - 2);
         if (visRight <= visLeft) return;
 
+        if (track.IsSilence)
+        {
+            using var flatPen = new Pen(Color.FromArgb(200, 148, 163, 184), 2f);
+            g.DrawLine(flatPen, visLeft, midY, visRight, midY);
+            return;
+        }
+
         var oldSmoothing = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.None;
         using var pen = new Pen(color, 1.5f);
@@ -860,6 +948,28 @@ public sealed class AudioTimelineControl : Control
             _miResetVideoTrim.Enabled = hasTrim;
             _videoContextMenu.Show(this, e.Location);
             return;
+        }
+
+        // Right-click on audio track lane opens copy/paste/silence/delete context menu
+        if (e.Button == MouseButtons.Right && e.Y >= LanesTop && e.X >= HeaderWidth)
+        {
+            int rLane = (e.Y - LanesTop + _scrollY) / LaneHeight;
+            int laneCount = _project.GetLaneCount();
+            if (rLane >= 0 && rLane < laneCount)
+            {
+                List<AudioTrack> laneTracks = _project.GetTracksInLane(rLane);
+                AudioTrack? hitTrack = FindTopClipAtPoint(laneTracks, rLane, e.Location) ?? laneTracks.FirstOrDefault();
+                if (hitTrack is not null)
+                {
+                    SelectTrack(hitTrack.Id);
+                    _audioContextTrackId = hitTrack.Id;
+                    _audioContextMenuSec = Math.Max(0.0, XToTime(e.X));
+                    _miSilenceAtClick.Text = $"이 위치({AudioEditorService.FormatTime(_audioContextMenuSec)})에 무음 넣기...";
+                    _miSilenceAtPlayhead.Text = $"플레이헤드 위치({AudioEditorService.FormatTime(_playheadSeconds)})에 무음 넣기...";
+                    _audioContextMenu.Show(this, e.Location);
+                    return;
+                }
+            }
         }
 
         if (e.Button != MouseButtons.Left) return;
@@ -902,22 +1012,30 @@ public sealed class AudioTimelineControl : Control
             return;
         }
 
-        int trackIdx = (e.Y - LanesTop + _scrollY) / LaneHeight;
-        if (e.Y < LanesTop || trackIdx < 0 || trackIdx >= _project.Tracks.Count)
+        int laneIdx = (e.Y - LanesTop + _scrollY) / LaneHeight;
+        int totalLanes = _project.GetLaneCount();
+        if (e.Y < LanesTop || laneIdx < 0 || laneIdx >= totalLanes)
             return;
 
-        AudioTrack track = _project.Tracks[trackIdx];
+        List<AudioTrack> laneItems = _project.GetTracksInLane(laneIdx);
+        if (laneItems.Count == 0)
+            return;
 
-        // Header button & inline volume slider clicks
+        AudioTrack track = laneItems.FirstOrDefault(t => t.Id == _selectedTrackId && !t.IsSilence)
+            ?? laneItems.FirstOrDefault(t => !t.IsSilence)
+            ?? laneItems[0];
+
+        // Header button & inline volume slider clicks (applies to lane)
         if (e.X < HeaderWidth)
         {
-            Rectangle hdr = GetTrackHeaderRect(trackIdx);
+            Rectangle hdr = GetTrackHeaderRect(laneIdx);
             var (muteRect, soloRect, delRect, volTrack) = GetHeaderButtons(hdr);
 
             if (muteRect.Contains(e.Location))
             {
                 EditStarting?.Invoke();
-                track.IsMuted = !track.IsMuted;
+                bool nextMute = !track.IsMuted;
+                foreach (AudioTrack lt in laneItems) lt.IsMuted = nextMute;
                 TrackModified?.Invoke();
                 Invalidate();
                 return;
@@ -925,7 +1043,8 @@ public sealed class AudioTimelineControl : Control
             if (soloRect.Contains(e.Location))
             {
                 EditStarting?.Invoke();
-                track.IsSolo = !track.IsSolo;
+                bool nextSolo = !track.IsSolo;
+                foreach (AudioTrack lt in laneItems) lt.IsSolo = nextSolo;
                 TrackModified?.Invoke();
                 Invalidate();
                 return;
@@ -940,7 +1059,7 @@ public sealed class AudioTimelineControl : Control
                 EditStarting?.Invoke();
                 SelectTrack(track.Id);
                 _dragMode = DragMode.TrackVolume;
-                _dragTrackIndex = trackIdx;
+                _dragTrackIndex = _project.Tracks.IndexOf(track);
                 UpdateTrackVolumeFromMouse(track, volTrack, e.X);
                 return;
             }
@@ -949,13 +1068,15 @@ public sealed class AudioTimelineControl : Control
             return;
         }
 
-        // Clip interactions (Ctrl + edge drag = Fade In / Out, edge drag = Trim, body = Move)
-        SelectTrack(track.Id);
-        Rectangle clip = GetClipRect(track, trackIdx);
-        if (clip.Contains(e.Location))
+        // Clip interactions (hit-test overlapping clips in reverse draw order: selected clip on top)
+        AudioTrack? hitClip = FindTopClipAtPoint(laneItems, laneIdx, e.Location);
+        if (hitClip is not null)
         {
+            track = hitClip;
+            SelectTrack(track.Id);
+            Rectangle clip = GetClipRect(track, laneIdx);
             EditStarting?.Invoke();
-            _dragTrackIndex = trackIdx;
+            _dragTrackIndex = _project.Tracks.IndexOf(track);
             _dragStartMouseX = e.X;
             _dragOrigOffset = track.OffsetSeconds;
             _dragOrigTrimStart = track.TrimStartSeconds;
@@ -1024,9 +1145,11 @@ public sealed class AudioTimelineControl : Control
         if (_dragMode == DragMode.TrackVolume && _dragTrackIndex >= 0 && _dragTrackIndex < _project.Tracks.Count)
         {
             AudioTrack track = _project.Tracks[_dragTrackIndex];
-            Rectangle hdr = GetTrackHeaderRect(_dragTrackIndex);
+            Rectangle hdr = GetTrackHeaderRect(Math.Max(0, track.LaneIndex));
             var (_, _, _, volTrack) = GetHeaderButtons(hdr);
             UpdateTrackVolumeFromMouse(track, volTrack, e.X, notify: false);
+            foreach (AudioTrack sibling in _project.GetTracksInLane(track.LaneIndex))
+                sibling.Volume = track.Volume;
             return;
         }
 
@@ -1038,8 +1161,13 @@ public sealed class AudioTimelineControl : Control
             switch (_dragMode)
             {
                 case DragMode.MoveOffset:
+                {
                     track.OffsetSeconds = Math.Max(0.0, _dragOrigOffset + deltaSec);
+                    int laneCount = Math.Max(1, _project.GetLaneCount());
+                    int targetLane = Math.Clamp((e.Y - LanesTop + _scrollY) / LaneHeight, 0, laneCount - 1);
+                    track.LaneIndex = targetLane;
                     break;
+                }
                 case DragMode.TrimStart:
                 {
                     double maxDelta = Math.Max(0.0, (_dragOrigTrimEnd - 0.1) - _dragOrigTrimStart);
@@ -1082,21 +1210,40 @@ public sealed class AudioTimelineControl : Control
 
         if (e.Y >= LanesTop && e.X >= HeaderWidth)
         {
-            int idx = (e.Y - LanesTop + _scrollY) / LaneHeight;
-            if (idx >= 0 && idx < _project.Tracks.Count)
+            int lane = (e.Y - LanesTop + _scrollY) / LaneHeight;
+            if (lane >= 0 && lane < _project.GetLaneCount())
             {
-                Rectangle clip = GetClipRect(_project.Tracks[idx], idx);
-                if (clip.Contains(e.Location))
+                List<AudioTrack> laneItems = _project.GetTracksInLane(lane);
+                AudioTrack? hit = FindTopClipAtPoint(laneItems, lane, e.Location);
+                if (hit is not null)
                 {
+                    Rectangle clip = GetClipRect(hit, lane);
                     if (e.X <= clip.Left + TrimHandleWidth || e.X >= clip.Right - TrimHandleWidth)
                         Cursor = Cursors.SizeWE;
                     else
-                        Cursor = Cursors.Hand;
+                        Cursor = Cursors.SizeAll;
                     return;
                 }
             }
         }
         Cursor = Cursors.Default;
+    }
+
+    private AudioTrack? FindTopClipAtPoint(List<AudioTrack> laneTracks, int laneIndex, Point pt)
+    {
+        // Selected clip is drawn on top, so check it first
+        AudioTrack? sel = laneTracks.FirstOrDefault(t => t.Id == _selectedTrackId);
+        if (sel is not null && GetClipRect(sel, laneIndex).Contains(pt))
+            return sel;
+
+        for (int i = laneTracks.Count - 1; i >= 0; i--)
+        {
+            AudioTrack t = laneTracks[i];
+            if (t.Id == _selectedTrackId) continue;
+            if (GetClipRect(t, laneIndex).Contains(pt))
+                return t;
+        }
+        return null;
     }
 
     private void UpdateTrackVolumeFromMouse(AudioTrack track, Rectangle volTrack, int mouseX, bool notify = true)
@@ -1114,10 +1261,21 @@ public sealed class AudioTimelineControl : Control
         DragMode finished = _dragMode;
         _dragMode = DragMode.None;
         _dragTrackIndex = -1;
+        _dropTargetIndex = -1;
+        Cursor = Cursors.Default;
+
+        if (finished == DragMode.MoveOffset)
+        {
+            _project.CompactEmptyLanes();
+            UpdateScrollBars();
+            Invalidate();
+            TrackModified?.Invoke();
+            return;
+        }
 
         if (finished == DragMode.VideoTrimStart)
             VideoTrimChanged?.Invoke();
-        else if (finished is DragMode.MoveOffset or DragMode.TrimStart or DragMode.TrimEnd or DragMode.FadeIn or DragMode.FadeOut or DragMode.TrackVolume)
+        else if (finished is DragMode.TrimStart or DragMode.TrimEnd or DragMode.FadeIn or DragMode.FadeOut or DragMode.TrackVolume)
             TrackModified?.Invoke();
     }
 
