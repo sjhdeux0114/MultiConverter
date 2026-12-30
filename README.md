@@ -23,7 +23,7 @@
   - **클립 복사 / 붙여넣기 (`Ctrl+C` / `Ctrl+V`)**: 선택한 파형 클립(볼륨·페이드·5밴드 EQ·트림·무음 포함)을 현재 플레이헤드 위치에 붙여넣기
   - **곡선형 페이드 인/아웃 (`qsin`)**: `Ctrl` + 클립 왼쪽/오른쪽 끝 드래그로 부드러운 페이드 조절
   - **트랙별 인라인 볼륨 슬라이더 (0~200%)**, 마스터 볼륨, 뮤트(M)/솔로(S)
-  - **5밴드 EQ** (`60Hz`, `230Hz`, `910Hz`, `3.6kHz`, `14kHz`) 및 프리셋 지원
+  - **5밴드 EQ** (`60Hz`, `230Hz`, `910Hz`, `3.6kHz`, `14kHz`) 및 프리셋 지원 *(재생 중 변경 시 실시간 자동 반영)*
   - **참조 동영상 싱크 재생**: 타임라인 상단 필름스트립(프레임 썸네일) & 우측 미리보기 창, 동영상 오디오 스트림 자동 연동(파형 표시 및 바운싱 포함/뮤트/편집 가능), 영상 바 **우클릭 메뉴(앞부분 자르기 / 뒷부분 삭제 / 전체 복원 / 영상 제거)**
   - **단일 파일 바운싱** (`MP3`, `WAV`, `FLAC`, `OGG`, `M4A`, `AAC`, `OPUS`, `WMA`)
   - **프로젝트 저장 / 불러오기 (`.mcproj`)**, 실행 취소 (`Ctrl+Z`, 최대 3단계), `Ctrl` + 마우스 휠 줌 인/아웃, 접이식 하단 편집 패널(기본값: 닫힘)
@@ -61,7 +61,7 @@
 
 ## 다운로드 및 설치
 
-- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.6.0.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
+- **Windows 설치 파일 (권장)**: [GitHub Releases](https://github.com/sjhdeux0114/MultiConverter/releases/latest)에서 `MultiConverter_Setup_v1.6.1.exe`를 다운로드해 실행하세요. (.NET 9 런타임이 포함되어 별도 설치가 필요 없습니다.)
 
 ---
 
@@ -71,7 +71,7 @@
 ```bat
 build_installer.bat
 ```
-빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.6.0.exe`가 생성됩니다.
+빌드가 완료되면 `dist\installer\MultiConverter_Setup_v1.6.1.exe`가 생성됩니다.
 
 ### 단일 실행 파일(Single-File EXE) 빌드
 ```bat

@@ -1,5 +1,5 @@
 #define MyAppName "MultiConverter"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.6.1"
 #define MyAppPublisher "sjhdeux0114"
 #define MyAppURL "https://github.com/sjhdeux0114/MultiConverter"
 #define MyAppExeName "MultiConverter.exe"

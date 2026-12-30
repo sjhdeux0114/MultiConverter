@@ -27,6 +27,9 @@ public sealed class AudioEditorForm : Form
 
     private readonly SimpleAudioPlayer _player = new();
     private readonly System.Windows.Forms.Timer _playTimer = new() { Interval = 50 };
+    private readonly System.Windows.Forms.Timer _liveRefreshTimer = new() { Interval = 220 };
+    private bool _isLiveRefreshing;
+    private bool _liveRefreshPending;
     private CancellationTokenSource? _videoCts;
     private CancellationTokenSource? _frameSeekCts;
     private CancellationTokenSource? _bounceCts;
@@ -764,6 +767,11 @@ public sealed class AudioEditorForm : Form
         _timeline.DragDrop += async (_, e) => await OnFileDragDropAsync(e);
 
         _playTimer.Tick += (_, _) => OnPlayTimerTick();
+        _liveRefreshTimer.Tick += async (_, _) =>
+        {
+            _liveRefreshTimer.Stop();
+            await RefreshLivePreviewAsync();
+        };
 
         KeyDown += async (_, e) =>
         {
@@ -1153,6 +1161,9 @@ public sealed class AudioEditorForm : Form
             t.EqBand4Db = _trkEq4.Value;
             t.EqBand5Db = _trkEq5.Value;
         });
+
+        if (!_isUpdatingControls && _isPlaying && !_isPaused)
+            ScheduleLivePreviewRefresh();
     }
 
     private static string FormatDb(int db) => db > 0 ? $"+{db} dB" : $"{db} dB";
@@ -1463,6 +1474,8 @@ public sealed class AudioEditorForm : Form
         {
             // Pause
             _isPaused = true;
+            _liveRefreshTimer.Stop();
+            _liveRefreshPending = false;
             _playTimer.Stop();
             _player.Pause();
             StopVideoStream();
@@ -1540,8 +1553,79 @@ public sealed class AudioEditorForm : Form
         }
     }
 
+    private void ScheduleLivePreviewRefresh()
+    {
+        _liveRefreshPending = true;
+        _liveRefreshTimer.Stop();
+        _liveRefreshTimer.Start();
+    }
+
+    private async Task RefreshLivePreviewAsync()
+    {
+        if (_isLiveRefreshing || _isRenderingPreview)
+            return;
+
+        _isLiveRefreshing = true;
+        try
+        {
+            while (_liveRefreshPending && _isPlaying && !_isPaused && !IsDisposed)
+            {
+                _liveRefreshPending = false;
+                if (_project.GetActiveTracks().Count == 0)
+                    break;
+
+                string nextWav = Path.Combine(Path.GetTempPath(), $"mc_preview_{Guid.NewGuid():N}.wav");
+                _lblStatus.Text = "EQ 변경 사항 실시간 적용 중...";
+                var res = await AudioEditorService.BounceAsync(_project, nextWav, "WAV");
+                if (!res.Success)
+                {
+                    try { File.Delete(nextWav); } catch { }
+                    _lblStatus.Text = $"실시간 적용 실패: {res.ErrorMessage}";
+                    break;
+                }
+
+                if (!_isPlaying || _isPaused || IsDisposed)
+                {
+                    try { File.Delete(nextWav); } catch { }
+                    break;
+                }
+
+                double resumeAt = _player.IsOpen && _project.GetActiveTracks().Count > 0
+                    ? _player.GetPositionSeconds()
+                    : _timeline.PlayheadSeconds;
+                resumeAt = Math.Clamp(resumeAt, 0.0, Math.Max(0.0, _project.TotalDuration));
+
+                string? oldWav = _previewWavPath;
+                _player.Close();
+                if (_player.Load(nextWav))
+                {
+                    _previewWavPath = nextWav;
+                    _previewDirty = false;
+                    _playStartTime = resumeAt;
+                    _playWallClockStart = DateTime.UtcNow;
+                    _player.PlayFrom(resumeAt);
+                    _lblStatus.Text = "EQ 변경 사항 적용됨";
+                }
+                else
+                {
+                    try { File.Delete(nextWav); } catch { }
+                    _lblStatus.Text = "Windows 오디오 장치를 열 수 없습니다.";
+                }
+
+                if (!string.IsNullOrEmpty(oldWav) && oldWav != _previewWavPath)
+                    try { File.Delete(oldWav); } catch { }
+            }
+        }
+        finally
+        {
+            _isLiveRefreshing = false;
+        }
+    }
+
     private void StopPlayback()
     {
+        _liveRefreshTimer.Stop();
+        _liveRefreshPending = false;
         _playTimer.Stop();
         _isPlaying = false;
         _isPaused = false;
