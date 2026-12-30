@@ -606,6 +606,71 @@ public static partial class AudioEditorService
         return (shifted, split, createdTracks);
     }
 
+    /// <summary>
+    /// Non-destructively splits the specified track at timeline position <paramref name="atSeconds"/>
+    /// into two adjacent clips on the same lane without deleting any audio.
+    /// Returns the newly created second clip, or null if <paramref name="atSeconds"/> is outside the clip.
+    /// </summary>
+    public static AudioTrack? SplitTrackAt(AudioProject project, Guid trackId, double atSeconds)
+    {
+        project.EnsureLaneIndices();
+        int idx = project.Tracks.FindIndex(t => t.Id == trackId);
+        if (idx < 0) return null;
+
+        AudioTrack track = project.Tracks[idx];
+        if (track.IsMissingFile) return null;
+
+        track.NormalizeRanges();
+        double start = track.OffsetSeconds;
+        double end = track.TimelineEnd;
+        const double minSeg = 0.05;
+        if (atSeconds <= start + minSeg || atSeconds >= end - minSeg)
+            return null;
+
+        double splitOffsetInClip = atSeconds - start;
+        double splitSourcePos = track.TrimStartSeconds + splitOffsetInClip;
+        double origTrimEnd = track.TrimEndSeconds > 0 ? track.TrimEndSeconds : track.SourceDuration;
+
+        var secondPart = new AudioTrack
+        {
+            Id = Guid.NewGuid(),
+            FilePath = track.FilePath,
+            DisplayName = track.DisplayName,
+            SourceDuration = track.SourceDuration,
+            OffsetSeconds = atSeconds,
+            TrimStartSeconds = splitSourcePos,
+            TrimEndSeconds = origTrimEnd,
+            Volume = track.Volume,
+            FadeInSeconds = 0.0,
+            FadeOutSeconds = track.FadeOutSeconds,
+            EqBand1Db = track.EqBand1Db,
+            EqBand2Db = track.EqBand2Db,
+            EqBand3Db = track.EqBand3Db,
+            EqBand4Db = track.EqBand4Db,
+            EqBand5Db = track.EqBand5Db,
+            IsMuted = track.IsMuted,
+            IsSolo = track.IsSolo,
+            IsSilence = track.IsSilence,
+            IsFromReferenceVideo = track.IsFromReferenceVideo,
+            LaneIndex = track.LaneIndex,
+            WaveformPeaks = track.IsSilence ? CreateSilencePeaks() : track.WaveformPeaks
+        };
+        secondPart.NormalizeRanges();
+
+        track.TrimEndSeconds = splitSourcePos;
+        track.FadeOutSeconds = 0.0;
+        track.NormalizeRanges();
+
+        if (track.IsSilence)
+        {
+            track.DisplayName = $"무음 ({track.ClipDuration:0.##}초)";
+            secondPart.DisplayName = $"무음 ({secondPart.ClipDuration:0.##}초)";
+        }
+
+        project.Tracks.Insert(idx + 1, secondPart);
+        return secondPart;
+    }
+
     public static string FormatTime(double seconds)
     {
         if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)

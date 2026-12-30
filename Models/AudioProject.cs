@@ -126,6 +126,7 @@ public sealed class AudioProject
     public double ReferenceVideoDuration { get; set; }
     public double ReferenceVideoTrimStartSeconds { get; set; }
     public double ReferenceVideoTrimEndSeconds { get; set; }
+    public int LaneCount { get; set; }
     public List<AudioTrack> Tracks { get; set; } = [];
 
     [JsonIgnore]
@@ -181,7 +182,26 @@ public sealed class AudioProject
     public int GetLaneCount()
     {
         EnsureLaneIndices();
-        return Tracks.Count == 0 ? 0 : Tracks.Max(t => Math.Max(0, t.LaneIndex)) + 1;
+        int used = Tracks.Count == 0 ? 0 : Tracks.Max(t => Math.Max(0, t.LaneIndex)) + 1;
+        return Math.Max(LaneCount, used);
+    }
+
+    public int AddEmptyLane()
+    {
+        int next = GetLaneCount();
+        LaneCount = next + 1;
+        return next;
+    }
+
+    public void RemoveEmptyLane(int laneIndex)
+    {
+        if (GetTracksInLane(laneIndex).Count > 0) return;
+        foreach (AudioTrack t in Tracks)
+        {
+            if (t.LaneIndex > laneIndex)
+                t.LaneIndex--;
+        }
+        LaneCount = Math.Max(0, GetLaneCount() - 1);
     }
 
     public List<AudioTrack> GetTracksInLane(int laneIndex)
@@ -199,6 +219,7 @@ public sealed class AudioProject
             map[used[i]] = i;
         foreach (AudioTrack t in Tracks)
             t.LaneIndex = map[t.LaneIndex];
+        LaneCount = used.Count;
     }
 }
 

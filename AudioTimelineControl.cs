@@ -71,6 +71,8 @@ public sealed class AudioTimelineControl : Control
     private readonly ToolStripMenuItem _miRemoveVideo = new("영상 제거");
 
     private readonly ContextMenuStrip _audioContextMenu = new();
+    private readonly ToolStripMenuItem _miSplitAtClick = new("이 위치에서 자르기(분리)");
+    private readonly ToolStripMenuItem _miSplitAtPlayhead = new("플레이헤드 위치에서 자르기(분리)");
     private readonly ToolStripMenuItem _miCopyAudioTrack = new("복사 (Ctrl+C)");
     private readonly ToolStripMenuItem _miPasteAudioTrack = new("여기에 붙여넣기 (Ctrl+V)");
     private readonly ToolStripMenuItem _miSilenceAtClick = new("이 위치에 무음 넣기...");
@@ -95,6 +97,7 @@ public sealed class AudioTimelineControl : Control
     public event Action<Guid>? TrackCopyRequested;
     public event Action<double>? TrackPasteRequested;
     public event Action<Guid, double>? SilenceInsertRequested;
+    public event Action<Guid, double>? TrackSplitRequested;
     public event Action? VideoRemoveRequested;
     public event Action? VideoTrimChanged;
     public event Action<double>? PlayheadSeeked;
@@ -159,6 +162,9 @@ public sealed class AudioTimelineControl : Control
         _audioContextMenu.ForeColor = ModernTheme.DarkText;
         _audioContextMenu.ShowImageMargin = false;
         _audioContextMenu.Items.AddRange([
+            _miSplitAtClick,
+            _miSplitAtPlayhead,
+            new ToolStripSeparator(),
             _miCopyAudioTrack,
             _miPasteAudioTrack,
             new ToolStripSeparator(),
@@ -169,6 +175,16 @@ public sealed class AudioTimelineControl : Control
         ]);
         foreach (ToolStripItem item in _audioContextMenu.Items)
             item.ForeColor = ModernTheme.DarkText;
+        _miSplitAtClick.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                TrackSplitRequested?.Invoke(id, _audioContextMenuSec);
+        };
+        _miSplitAtPlayhead.Click += (_, _) =>
+        {
+            if (_audioContextTrackId is Guid id)
+                TrackSplitRequested?.Invoke(id, _playheadSeconds);
+        };
         _miCopyAudioTrack.Click += (_, _) =>
         {
             if (_audioContextTrackId is Guid id)
@@ -473,7 +489,7 @@ public sealed class AudioTimelineControl : Control
         if (_project.HasReferenceVideo)
             DrawReferenceVideoLane(g, content);
 
-        if (_project.Tracks.Count == 0)
+        if (_project.Tracks.Count == 0 && _project.GetLaneCount() == 0)
         {
             TextRenderer.DrawText(
                 g,
@@ -503,10 +519,33 @@ public sealed class AudioTimelineControl : Control
         for (int lane = 0; lane < laneCount; lane++)
         {
             List<AudioTrack> laneTracks = _project.GetTracksInLane(lane);
-            if (laneTracks.Count == 0) continue;
-
             int y = LanesTop + lane * LaneHeight - _scrollY;
             if (y + LaneHeight < LanesTop || y > lanesArea.Bottom) continue;
+
+            if (laneTracks.Count == 0)
+            {
+                Color emptyBg = lane % 2 == 0 ? Color.FromArgb(16, 19, 27) : Color.FromArgb(19, 22, 31);
+                using (var lb = new SolidBrush(emptyBg))
+                    g.FillRectangle(lb, HeaderWidth, y, content.Width, LaneHeight);
+                using (var gridPen = new Pen(Color.FromArgb(35, 41, 56)))
+                    g.DrawLine(gridPen, 0, y + LaneHeight - 1, lanesArea.Right, y + LaneHeight - 1);
+
+                Rectangle emptyHdr = GetTrackHeaderRect(lane);
+                using (var hbg = new SolidBrush(ModernTheme.DarkSurface))
+                    g.FillRectangle(hbg, emptyHdr.X, emptyHdr.Y, emptyHdr.Width - 1, emptyHdr.Height - 1);
+                using (var stripe = new SolidBrush(Color.FromArgb(71, 85, 105)))
+                    g.FillRectangle(stripe, emptyHdr.X, emptyHdr.Y, 4, emptyHdr.Height - 1);
+                TextRenderer.DrawText(g, $"{lane + 1}. 빈 트랙", _fontBold,
+                    new Rectangle(emptyHdr.X + 10, emptyHdr.Y + 8, emptyHdr.Width - 48, 22),
+                    ModernTheme.DarkTextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                var (_, _, emptyDelRect, _) = GetHeaderButtons(emptyHdr);
+                DrawMiniButton(g, emptyDelRect, "×", ModernTheme.DarkTextMuted);
+
+                TextRenderer.DrawText(g, "파형 클립을 여기로 드래그해 놓을 수 있습니다", _fontSmall,
+                    new Rectangle(HeaderWidth + 16, y, Math.Max(100, content.Width - 24), LaneHeight),
+                    Color.FromArgb(71, 85, 105), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                continue;
+            }
 
             bool laneHasSelected = laneTracks.Any(t => t.Id == _selectedTrackId);
             AudioTrack headerTrack = laneTracks.FirstOrDefault(t => t.Id == _selectedTrackId && !t.IsSilence)
@@ -523,10 +562,7 @@ public sealed class AudioTimelineControl : Control
             using (var gridPen = new Pen(Color.FromArgb(35, 41, 56)))
                 g.DrawLine(gridPen, 0, y + LaneHeight - 1, lanesArea.Right, y + LaneHeight - 1);
 
-            // Header (shows lane number and representative track info)
-            DrawTrackHeader(g, headerTrack, lane, laneHasSelected, laneTracks.Count);
-
-            // Draw all clips in this lane (unselected first, selected on top so overlaps look clean)
+            // Draw all clips in this lane first (unselected first, selected on top so overlaps look clean)
             var prevClip = g.Clip;
             g.SetClip(new Rectangle(HeaderWidth, y, content.Width, LaneHeight));
             foreach (AudioTrack clipTrack in laneTracks.Where(t => t.Id != _selectedTrackId))
@@ -540,6 +576,9 @@ public sealed class AudioTimelineControl : Control
                 DrawTrackClip(g, clipTrack, lane, isSelected: true, isAudible);
             }
             g.Clip = prevClip;
+
+            // Draw left track header LAST so it always stays on top when scrolling horizontally
+            DrawTrackHeader(g, headerTrack, lane, laneHasSelected, laneTracks.Count);
         }
 
         // Playhead vertical line
@@ -605,7 +644,8 @@ public sealed class AudioTimelineControl : Control
             g.DrawLine(tickPen, x, RulerHeight - 10, x, RulerHeight - 1);
 
             string label = stepSec < 1.0 ? AudioEditorService.FormatTime(t) : TimeSpan.FromSeconds(t).ToString(@"mm\:ss");
-            TextRenderer.DrawText(g, label, _fontSmall, new Point(x + 3, 4), ModernTheme.DarkTextSub);
+            if (x + 3 >= HeaderWidth)
+                TextRenderer.DrawText(g, label, _fontSmall, new Point(x + 3, 4), ModernTheme.DarkTextSub);
 
             int subX = TimeToX(t + stepSec / 2.0);
             g.DrawLine(subTickPen, subX, RulerHeight - 5, subX, RulerHeight - 1);
@@ -876,17 +916,22 @@ public sealed class AudioTimelineControl : Control
             g.FillRectangle(handleBrush, clip.Right - 5, clip.Top + 12, 3, Math.Max(6, clip.Height - 24));
         }
 
-        // Clip caption
+        // Clip caption (clamped to >= HeaderWidth because GDI TextRenderer ignores GDI+ SetClip)
         if (clip.Width > 54)
         {
-            string label = track.DisplayName;
-            TextRenderer.DrawText(
-                g,
-                label,
-                _fontSmallBold,
-                new Rectangle(clip.Left + 8, clip.Top + 3, clip.Width - 16, 16),
-                ModernTheme.DarkText,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            int capLeft = Math.Max(HeaderWidth + 4, clip.Left + 8);
+            int capRight = clip.Right - 8;
+            if (capRight > capLeft + 16)
+            {
+                string label = track.DisplayName;
+                TextRenderer.DrawText(
+                    g,
+                    label,
+                    _fontSmallBold,
+                    new Rectangle(capLeft, clip.Top + 3, capRight - capLeft, 16),
+                    ModernTheme.DarkText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
         }
     }
 
@@ -964,6 +1009,10 @@ public sealed class AudioTimelineControl : Control
                     SelectTrack(hitTrack.Id);
                     _audioContextTrackId = hitTrack.Id;
                     _audioContextMenuSec = Math.Max(0.0, XToTime(e.X));
+                    _miSplitAtClick.Text = $"이 위치({AudioEditorService.FormatTime(_audioContextMenuSec)})에서 자르기(분리)";
+                    _miSplitAtPlayhead.Text = $"플레이헤드 위치({AudioEditorService.FormatTime(_playheadSeconds)})에서 자르기(분리)";
+                    _miSplitAtClick.Enabled = _audioContextMenuSec > hitTrack.OffsetSeconds + 0.05 && _audioContextMenuSec < hitTrack.TimelineEnd - 0.05;
+                    _miSplitAtPlayhead.Enabled = _playheadSeconds > hitTrack.OffsetSeconds + 0.05 && _playheadSeconds < hitTrack.TimelineEnd - 0.05;
                     _miSilenceAtClick.Text = $"이 위치({AudioEditorService.FormatTime(_audioContextMenuSec)})에 무음 넣기...";
                     _miSilenceAtPlayhead.Text = $"플레이헤드 위치({AudioEditorService.FormatTime(_playheadSeconds)})에 무음 넣기...";
                     _audioContextMenu.Show(this, e.Location);
@@ -1019,7 +1068,22 @@ public sealed class AudioTimelineControl : Control
 
         List<AudioTrack> laneItems = _project.GetTracksInLane(laneIdx);
         if (laneItems.Count == 0)
+        {
+            if (e.X < HeaderWidth)
+            {
+                Rectangle emptyHdr = GetTrackHeaderRect(laneIdx);
+                var (_, _, emptyDel, _) = GetHeaderButtons(emptyHdr);
+                if (emptyDel.Contains(e.Location))
+                {
+                    EditStarting?.Invoke();
+                    _project.RemoveEmptyLane(laneIdx);
+                    UpdateScrollBars();
+                    Invalidate();
+                    TrackModified?.Invoke();
+                }
+            }
             return;
+        }
 
         AudioTrack track = laneItems.FirstOrDefault(t => t.Id == _selectedTrackId && !t.IsSilence)
             ?? laneItems.FirstOrDefault(t => !t.IsSilence)
@@ -1266,6 +1330,28 @@ public sealed class AudioTimelineControl : Control
 
         if (finished == DragMode.MoveOffset)
         {
+            if (_selectedTrackId is Guid movedId)
+            {
+                AudioTrack? moved = _project.Tracks.FirstOrDefault(t => t.Id == movedId);
+                if (moved is not null)
+                {
+                    // Inherit target lane's track-level volume, EQ, and mute/solo (fade in/out stays per-clip)
+                    AudioTrack? laneRef = _project.GetTracksInLane(moved.LaneIndex)
+                        .FirstOrDefault(t => t.Id != moved.Id && !t.IsSilence)
+                        ?? _project.GetTracksInLane(moved.LaneIndex).FirstOrDefault(t => t.Id != moved.Id);
+                    if (laneRef is not null)
+                    {
+                        moved.Volume = laneRef.Volume;
+                        moved.EqBand1Db = laneRef.EqBand1Db;
+                        moved.EqBand2Db = laneRef.EqBand2Db;
+                        moved.EqBand3Db = laneRef.EqBand3Db;
+                        moved.EqBand4Db = laneRef.EqBand4Db;
+                        moved.EqBand5Db = laneRef.EqBand5Db;
+                        moved.IsMuted = laneRef.IsMuted;
+                        moved.IsSolo = laneRef.IsSolo;
+                    }
+                }
+            }
             _project.CompactEmptyLanes();
             UpdateScrollBars();
             Invalidate();

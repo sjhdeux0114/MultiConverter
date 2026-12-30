@@ -43,8 +43,10 @@ public sealed class AudioEditorForm : Form
 
     // Top toolbar
     private readonly Button _btnAddTrack = new ModernButton();
+    private readonly Button _btnAddEmptyTrack = new ModernButton();
     private readonly Button _btnLoadVideo = new ModernButton();
     private readonly Button _btnInsertSilence = new ModernButton();
+    private readonly Button _btnSplitTrack = new ModernButton();
     private readonly Button _btnOpenProject = new ModernButton();
     private readonly Button _btnSaveProject = new ModernButton();
     private readonly Button _btnUndo = new ModernButton();
@@ -208,8 +210,10 @@ public sealed class AudioEditorForm : Form
             Margin = Padding.Empty
         };
         StylePrimaryButton(_btnAddTrack, "+ 트랙 추가", 98);
+        StyleSecondaryButton(_btnAddEmptyTrack, "+ 빈 트랙", 84);
         StyleAccentButton(_btnLoadVideo, "🎬 동영상", 94);
         StyleSecondaryButton(_btnInsertSilence, "무음 넣기", 82);
+        StyleSecondaryButton(_btnSplitTrack, "자르기", 66);
         StyleSecondaryButton(_btnOpenProject, "열기", 56);
         StyleSecondaryButton(_btnSaveProject, "저장", 56);
         StyleSecondaryButton(_btnUndo, "↩", 34);
@@ -228,15 +232,17 @@ public sealed class AudioEditorForm : Form
         _btnZoomOut.Margin = new Padding(0, 0, 4, 0);
         StyleSecondaryButton(_btnZoomIn, "+", 30);
 
+        _toolTip.SetToolTip(_btnAddEmptyTrack, "클립을 드래그해 놓을 수 있는 빈 트랙을 추가합니다");
         _toolTip.SetToolTip(_btnUndo, "실행 취소 (Ctrl+Z, 최대 3단계)");
         _toolTip.SetToolTip(_btnInsertSilence, "지정한 위치에 원하는 시간만큼 무음(Silence)을 삽입합니다");
+        _toolTip.SetToolTip(_btnSplitTrack, "선택한 클립을 현재 플레이헤드 위치에서 두 개로 분리합니다 (S)");
         _toolTip.SetToolTip(_btnLoadVideo, "싱크 확인용 참조 동영상을 불러옵니다 (재생 전용)");
         _toolTip.SetToolTip(_btnPlayPause, "재생 / 일시정지 (Space)");
         _toolTip.SetToolTip(_btnZoomOut, "타임라인 축소 (Ctrl + 휠)");
         _toolTip.SetToolTip(_btnZoomIn, "타임라인 확대 (Ctrl + 휠)");
 
         leftFlow.Controls.AddRange([
-            _btnAddTrack, _btnLoadVideo, _btnInsertSilence, _btnOpenProject, _btnSaveProject, _btnUndo,
+            _btnAddTrack, _btnAddEmptyTrack, _btnLoadVideo, _btnInsertSilence, _btnSplitTrack, _btnOpenProject, _btnSaveProject, _btnUndo,
             _btnJumpStart, _btnPlayPause, _btnStop, _lblTime, _btnZoomOut, _btnZoomIn
         ]);
 
@@ -614,8 +620,17 @@ public sealed class AudioEditorForm : Form
     private void WireEvents()
     {
         _btnAddTrack.Click += async (_, _) => await OnAddTrackDialogAsync();
+        _btnAddEmptyTrack.Click += (_, _) =>
+        {
+            PushUndoSnapshot();
+            int laneIdx = _project.AddEmptyLane();
+            MarkDirty();
+            _timeline.RefreshTimeline();
+            _lblStatus.Text = $"새 빈 트랙({laneIdx + 1}번)을 추가했습니다. 파형 클립을 끌어다 놓으세요.";
+        };
         _btnLoadVideo.Click += async (_, _) => await OnLoadVideoDialogAsync();
         _btnInsertSilence.Click += (_, _) => ShowInsertSilenceDialog(_timeline.PlayheadSeconds, _timeline.SelectedTrackId);
+        _btnSplitTrack.Click += (_, _) => SplitSelectedTrackAt(_timeline.SelectedTrackId, _timeline.PlayheadSeconds);
         _btnRemoveVideo.Click += (_, _) => OnRemoveVideo();
         _btnOpenProject.Click += async (_, _) => await OnOpenProjectAsync();
         _btnSaveProject.Click += (_, _) => OnSaveProject();
@@ -658,6 +673,7 @@ public sealed class AudioEditorForm : Form
         _timeline.TrackCopyRequested += id => CopyTrackToClipboard(id);
         _timeline.TrackPasteRequested += sec => PasteTrackFromClipboard(sec);
         _timeline.SilenceInsertRequested += (trackId, sec) => ShowInsertSilenceDialog(sec, trackId);
+        _timeline.TrackSplitRequested += (trackId, sec) => SplitSelectedTrackAt(trackId, sec);
         _timeline.VideoRemoveRequested += OnRemoveVideo;
         _timeline.VideoTrimChanged += () =>
         {
@@ -715,7 +731,7 @@ public sealed class AudioEditorForm : Form
         _trkVol.ValueChanged += (_, _) =>
         {
             _lblVolVal.Text = $"{_trkVol.Value}%";
-            ApplyInspectorToTrack(t => t.Volume = _trkVol.Value / 100.0);
+            ApplyInspectorToLane(t => t.Volume = _trkVol.Value / 100.0);
         };
         _numFadeIn.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.FadeInSeconds = (double)_numFadeIn.Value);
         _numFadeOut.ValueChanged += (_, _) => ApplyInspectorToTrack(t => t.FadeOutSeconds = (double)_numFadeOut.Value);
@@ -794,6 +810,12 @@ public sealed class AudioEditorForm : Form
             {
                 e.SuppressKeyPress = true;
                 PasteTrackFromClipboard(_timeline.PlayheadSeconds);
+                return;
+            }
+            if (!e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.S && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
+            {
+                e.SuppressKeyPress = true;
+                SplitSelectedTrackAt(_timeline.SelectedTrackId, _timeline.PlayheadSeconds);
                 return;
             }
             if (e.KeyCode == Keys.Space && ActiveControl is not TextBox && ActiveControl is not NumericUpDown)
@@ -1145,6 +1167,24 @@ public sealed class AudioEditorForm : Form
             $"선택됨: {track.DisplayName}  (원본 {AudioEditorService.FormatTime(track.SourceDuration)} · 편집 길이 {AudioEditorService.FormatTime(track.ClipDuration)})";
     }
 
+    private void ApplyInspectorToLane(Action<AudioTrack> mutator)
+    {
+        if (_isUpdatingControls) return;
+        AudioTrack? selected = GetSelectedTrack();
+        if (selected is null) return;
+
+        foreach (AudioTrack laneTrack in _project.GetTracksInLane(selected.LaneIndex))
+        {
+            mutator(laneTrack);
+            laneTrack.NormalizeRanges();
+        }
+        MarkDirty();
+        _timeline.RefreshTimeline();
+        UpdateTimeLabel();
+        _lblSelectedTrack.Text =
+            $"선택됨: {selected.DisplayName}  (원본 {AudioEditorService.FormatTime(selected.SourceDuration)} · 편집 길이 {AudioEditorService.FormatTime(selected.ClipDuration)})";
+    }
+
     private void ApplyEqFromSliders()
     {
         _lblEq1.Text = FormatDb(_trkEq1.Value);
@@ -1153,7 +1193,7 @@ public sealed class AudioEditorForm : Form
         _lblEq4.Text = FormatDb(_trkEq4.Value);
         _lblEq5.Text = FormatDb(_trkEq5.Value);
 
-        ApplyInspectorToTrack(t =>
+        ApplyInspectorToLane(t =>
         {
             t.EqBand1Db = _trkEq1.Value;
             t.EqBand2Db = _trkEq2.Value;
@@ -1387,6 +1427,38 @@ public sealed class AudioEditorForm : Form
             $"{AudioEditorService.FormatTime(atSec)} 위치에 무음 {silenceSec:0.##}초 삽입 완료 (이동 {shifted} · 분할 {split})";
     }
 
+    private void SplitSelectedTrackAt(Guid? trackId, double atSeconds)
+    {
+        if (trackId is not Guid id)
+        {
+            _lblStatus.Text = "먼저 자를(분리할) 파형 클립을 선택하세요.";
+            return;
+        }
+
+        AudioTrack? target = _project.Tracks.FirstOrDefault(t => t.Id == id);
+        if (target is null) return;
+
+        if (atSeconds <= target.OffsetSeconds + 0.05 || atSeconds >= target.TimelineEnd - 0.05)
+        {
+            _lblStatus.Text = $"플레이헤드({AudioEditorService.FormatTime(atSeconds)})가 선택된 클립 범위 안에 있어야 합니다.";
+            return;
+        }
+
+        PushUndoSnapshot();
+        AudioTrack? secondPart = AudioEditorService.SplitTrackAt(_project, id, atSeconds);
+        if (secondPart is null) return;
+
+        if (secondPart.WaveformPeaks.Length > 0)
+            _waveformCache[secondPart.Id] = secondPart.WaveformPeaks;
+
+        _timeline.SelectedTrackId = secondPart.Id;
+        _timeline.RefreshTimeline();
+        UpdateSelectedTrackControls();
+        UpdateTimeLabel();
+        MarkDirty();
+        _lblStatus.Text = $"{AudioEditorService.FormatTime(atSeconds)} 위치에서 클립을 두 개로 분리했습니다 ({target.DisplayName})";
+    }
+
     private void CopyTrackToClipboard(Guid trackId)
     {
         AudioTrack? track = _project.Tracks.FirstOrDefault(t => t.Id == trackId);
@@ -1423,7 +1495,22 @@ public sealed class AudioEditorForm : Form
         int selIdx = _timeline.SelectedTrackId is Guid sid
             ? _project.Tracks.FindIndex(t => t.Id == sid)
             : -1;
-        clone.LaneIndex = selIdx >= 0 ? Math.Max(0, _project.Tracks[selIdx].LaneIndex) : _project.GetLaneCount();
+        int targetLane = selIdx >= 0 ? Math.Max(0, _project.Tracks[selIdx].LaneIndex) : _project.GetLaneCount();
+        clone.LaneIndex = targetLane;
+        // Inherit target lane's track-level volume & EQ (fade in/out stays per-clip)
+        AudioTrack? laneRef = _project.GetTracksInLane(targetLane).FirstOrDefault(t => !t.IsSilence)
+            ?? _project.GetTracksInLane(targetLane).FirstOrDefault();
+        if (laneRef is not null)
+        {
+            clone.Volume = laneRef.Volume;
+            clone.EqBand1Db = laneRef.EqBand1Db;
+            clone.EqBand2Db = laneRef.EqBand2Db;
+            clone.EqBand3Db = laneRef.EqBand3Db;
+            clone.EqBand4Db = laneRef.EqBand4Db;
+            clone.EqBand5Db = laneRef.EqBand5Db;
+            clone.IsMuted = laneRef.IsMuted;
+            clone.IsSolo = laneRef.IsSolo;
+        }
         int insertIdx = selIdx >= 0 ? selIdx + 1 : _project.Tracks.Count;
         _project.Tracks.Insert(insertIdx, clone);
         _project.EnsureLaneIndices();
