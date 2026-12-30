@@ -243,9 +243,16 @@ public static partial class AudioEditorService
 
     public static string BuildFilterComplex(AudioProject project, out List<AudioTrack> activeTracks)
     {
+        project.EnsureLaneIndices();
         activeTracks = project.GetActiveTracks().ToList();
         if (activeTracks.Count == 0)
             return string.Empty;
+
+        // Gather non-muted silence intervals per lane so dragged/pasted silence clips mute overlapping audio on the same lane
+        var silenceByLane = project.Tracks
+            .Where(t => t.IsSilence && !t.IsMuted && !t.IsMissingFile && t.ClipDuration > 0.01)
+            .GroupBy(t => t.LaneIndex)
+            .ToDictionary(g => g.Key, g => g.Select(s => (Start: Math.Max(0.0, s.OffsetSeconds), End: s.TimelineEnd)).ToList());
 
         var parts = new List<string>();
         var mixLabels = new List<string>();
@@ -299,10 +306,38 @@ public static partial class AudioEditorService
             if (delayMs > 0)
                 chain.Add($"adelay={delayMs}|{delayMs}");
 
+            // Apply silence masks from overlapping IsSilence clips on the same lane (timeline time = after adelay)
+            if (silenceByLane.TryGetValue(track.LaneIndex, out var silList))
+            {
+                double clipStart = Math.Max(0.0, track.OffsetSeconds);
+                double clipEnd = track.TimelineEnd;
+                foreach (var (sStart, sEnd) in silList)
+                {
+                    if (sEnd > clipStart + 0.005 && sStart < clipEnd - 0.005)
+                    {
+                        double mStart = Math.Max(clipStart, sStart);
+                        double mEnd = Math.Min(clipEnd, sEnd);
+                        chain.Add($"volume=0:enable='between(t,{Fmt(mStart)},{Fmt(mEnd)})'");
+                    }
+                }
+            }
+
             string label = $"[a{i}]";
             parts.Add($"[{i}:a]{string.Join(",", chain)}{label}");
             mixLabels.Add(label);
         }
+
+        // Preserve trailing silence clips by padding up to the longest non-muted track end (including IsSilence clips)
+        double activeMaxEnd = activeTracks.Max(t => t.TimelineEnd);
+        double silenceMaxEnd = project.Tracks
+            .Where(t => t.IsSilence && !t.IsMuted && !t.IsMissingFile && t.ClipDuration > 0.01)
+            .Select(t => t.TimelineEnd)
+            .DefaultIfEmpty(0.0)
+            .Max();
+        double targetEnd = Math.Max(activeMaxEnd, silenceMaxEnd);
+        string padFilter = silenceMaxEnd > activeMaxEnd + 0.01
+            ? $"apad=whole_dur={Fmt(targetEnd)},"
+            : string.Empty;
 
         string masterVol = Math.Abs(project.MasterVolume - 1.0) >= 0.005
             ? $"volume={Fmt(project.MasterVolume)},"
@@ -310,11 +345,11 @@ public static partial class AudioEditorService
 
         if (activeTracks.Count == 1)
         {
-            parts.Add($"{mixLabels[0]}{masterVol}alimiter=limit=0.95[out]");
+            parts.Add($"{mixLabels[0]}{padFilter}{masterVol}alimiter=limit=0.95[out]");
         }
         else
         {
-            parts.Add($"{string.Join("", mixLabels)}amix=inputs={activeTracks.Count}:duration=longest:dropout_transition=0:normalize=0,{masterVol}alimiter=limit=0.95[out]");
+            parts.Add($"{string.Join("", mixLabels)}amix=inputs={activeTracks.Count}:duration=longest:dropout_transition=0:normalize=0,{padFilter}{masterVol}alimiter=limit=0.95[out]");
         }
 
         return string.Join(";", parts);
@@ -331,7 +366,13 @@ public static partial class AudioEditorService
             return new ConversionResult(false, null, "오디오 합성을 위해 ffmpeg.exe가 필요합니다 (PATH 또는 실행 폴더)");
 
         string filterComplex = BuildFilterComplex(project, out List<AudioTrack> activeTracks);
-        if (activeTracks.Count == 0)
+        double onlySilenceEnd = project.Tracks
+            .Where(t => t.IsSilence && !t.IsMuted && !t.IsMissingFile && t.ClipDuration > 0.01)
+            .Select(t => t.TimelineEnd)
+            .DefaultIfEmpty(0.0)
+            .Max();
+
+        if (activeTracks.Count == 0 && onlySilenceEnd <= 0.01)
             return new ConversionResult(false, null, "합성할 활성 트랙이 없습니다 (뮤트/파일 없음 확인)");
 
         string? outDir = Path.GetDirectoryName(outputPath);
@@ -339,16 +380,23 @@ public static partial class AudioEditorService
             Directory.CreateDirectory(outDir);
 
         var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
-        foreach (AudioTrack track in activeTracks)
+        if (activeTracks.Count == 0)
         {
-            args.Add("-i");
-            args.Add(track.FilePath);
+            args.AddRange(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", Fmt(onlySilenceEnd)]);
         }
+        else
+        {
+            foreach (AudioTrack track in activeTracks)
+            {
+                args.Add("-i");
+                args.Add(track.FilePath);
+            }
 
-        args.Add("-filter_complex");
-        args.Add(filterComplex);
-        args.Add("-map");
-        args.Add("[out]");
+            args.Add("-filter_complex");
+            args.Add(filterComplex);
+            args.Add("-map");
+            args.Add("[out]");
+        }
         args.Add("-vn");
 
         string fmtUpper = format.Trim().ToUpperInvariant();
